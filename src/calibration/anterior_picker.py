@@ -3,7 +3,7 @@
 Shows all extracted frames in a grid, ranked by an auto-computed
 hip-X-separation heuristic so the most-anterior candidates are at the top.
 The user clicks one frame; the selection is written to a JSON file and
-consumed by the leg pipeline via --anterior_frame.
+consumed by the belly/fundal pipeline for front-facing selection.
 
 JSON output schema:
     {
@@ -16,7 +16,7 @@ JSON output schema:
     }
 
 Usage (typical):
-    # 1. Run scale picker first (extracts frames into <name>_frames/)
+    # 1. Run the SAM-based scale picker first (extracts frames into <name>_frames/)
     bash scripts/run_scale_picker.sh data/input/patient.mp4 \\
          data/input/patient_scale.json
     # 2. Pick the anterior frame
@@ -52,6 +52,15 @@ def _natural_sort_frames(image_dir):
     return paths
 
 
+def _compute_hip_sep_ratio(leg_keypoints):
+    """Compute a simple anterior-view score from hip keypoint separation."""
+    left = leg_keypoints.get("left_hip") or {}
+    right = leg_keypoints.get("right_hip") or {}
+    if left.get("score", 0) < 0.1 or right.get("score", 0) < 0.1:
+        return None
+    return float(abs(left["x"] - right["x"]))
+
+
 def _auto_rank_by_hip_sep(image_dir):
     """If we have access to a pose results JSON for these frames, rank by
     hip-X-separation so the user sees the best-anterior candidates first.
@@ -75,7 +84,6 @@ def _auto_rank_by_hip_sep(image_dir):
         if os.path.exists(pose_json):
             with open(pose_json) as f:
                 pr = json.load(f)
-            from measurements.leg_metrics import compute_frame_view_quality_2d
             for name in names:
                 person_data = pr.get(name, {})
                 persons = person_data.get("persons", [])
@@ -83,9 +91,8 @@ def _auto_rank_by_hip_sep(image_dir):
                     candidates.append((name, None))
                     continue
                 p = max(persons, key=lambda x: x.get("mean_score", 0))
-                q = compute_frame_view_quality_2d(p.get("leg_keypoints", {}))
-                hip_sep = q.get("hip_sep_ratio") if q else None
-                candidates.append((name, hip_sep))
+                q = _compute_hip_sep_ratio(p.get("leg_keypoints", {}))
+                candidates.append((name, q))
             return candidates, True
 
     return [(n, None) for n in names], False
@@ -266,7 +273,7 @@ def main():
                                "<name>_frames/ already exists)")
     parser.add_argument("--n_frames", type=int, default=30,
                           help="Frames to extract from video (default 30, "
-                               "must match the leg pipeline's --n_frames)")
+                               "must match the belly pipeline's --n_frames)")
     parser.add_argument("--output", required=True,
                           help="JSON output path (saved on click)")
     parser.add_argument("--host", default="127.0.0.1")

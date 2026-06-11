@@ -7,7 +7,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 CONDA_BASE="$(conda info --base)"
-ENV_NAME="leg_pipeline"
+ENV_NAME="fundal_pipeline"
 ENV_DIR="${CONDA_BASE}/envs/${ENV_NAME}"
 PIP="${ENV_DIR}/bin/pip"
 PYTHON="${ENV_DIR}/bin/python"

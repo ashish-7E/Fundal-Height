@@ -2,7 +2,7 @@
 Simple Flask server to serve the 3D viewer and pipeline outputs.
 
 Usage:
-    conda activate leg_pipeline
+    conda activate fundal_pipeline
     python src/visualization/server.py --output_dir data/output/patient_001 [--port 8080]
 
 Opens a web browser with the 3D viewer, automatically loading

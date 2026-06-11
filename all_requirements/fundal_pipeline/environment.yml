@@ -1,4 +1,4 @@
-name: leg_pipeline
+name: fundal_pipeline
 channels:
   - defaults
 dependencies:

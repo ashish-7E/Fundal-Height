@@ -1,5 +1,5 @@
 #!/bin/bash
-# Quick-run script for the full leg deformity pipeline.
+# Quick-run script for the fundal/belly pipeline.
 #
 # Recommended workflow:
 #   1. Run scale picker to set per-image cm/pixel from clicked points:
@@ -31,7 +31,7 @@ IMAGE_DIR="${1:?Usage: $0 <image_dir> <output_dir> [marker_size_cm]}"
 OUTPUT_DIR="${2:?Usage: $0 <image_dir> <output_dir> [marker_size_cm]}"
 MARKER_SIZE="${3:-}"
 
-# Find conda base and leg_pipeline python directly
+# Find conda base and fundal_pipeline python directly
 CONDA_BASE="${CONDA_PREFIX:-$HOME/miniconda3}"
 # If CONDA_PREFIX points to an env (not base), go up
 if [ -d "${CONDA_BASE}/envs" ]; then
@@ -39,10 +39,10 @@ if [ -d "${CONDA_BASE}/envs" ]; then
 elif [ -d "$(dirname "$(dirname "$CONDA_BASE")")/envs" ]; then
     CONDA_BASE="$(dirname "$(dirname "$CONDA_BASE")")"
 fi
-PYTHON="${CONDA_BASE}/envs/leg_pipeline/bin/python"
+PYTHON="${CONDA_BASE}/envs/fundal_pipeline/bin/python"
 
 if [ ! -f "$PYTHON" ]; then
-    echo "ERROR: leg_pipeline env not found at $PYTHON"
+    echo "ERROR: fundal_pipeline env not found at $PYTHON"
     echo "Run: bash scripts/setup_pipeline.sh"
     exit 1
 fi
@@ -91,7 +91,7 @@ if [ -f "${CONDA_BASE}/envs/vv_sam3/bin/python" ]; then
 fi
 
 echo "============================================"
-echo "Leg Deformity Detection Pipeline"
+echo "Fundal / Belly Pipeline"
 echo "============================================"
 echo "Image dir:   $IMAGE_DIR"
 echo "Output dir:  $OUTPUT_DIR"

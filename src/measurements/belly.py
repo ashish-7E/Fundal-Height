@@ -681,7 +681,14 @@ def find_belly_button(mesh, plane_point, protrusion_dir,
 # ─── Step 6: Belly button to feet / ground distance ───────────────────
 
 def find_feet_3d(amb3r_npz_path, pose_results_path):
-    """Locate left and right ankle 3D positions using pose keypoints.
+    """Locate ankle 3D positions using pose keypoints and map them into
+    the calibrated AMB3R/VGGT point cloud.
+
+    This function selects the best pose frame by ankle confidence and then
+    looks up the ankle pixel locations in the corresponding point map.
+    If both ankle projections are available, it returns the midpoint of the
+    two ankles. If only one ankle can be resolved in 3D, it still returns
+    that ankle as the midfoot proxy.
 
     Args:
         amb3r_npz_path: point_cloud.npz from AMB3R/VGGT (calibrated to metric).
@@ -689,7 +696,8 @@ def find_feet_3d(amb3r_npz_path, pose_results_path):
             images (so pixel coords map 1:1 to point map).
 
     Returns:
-        Dict with left_ankle_3d, right_ankle_3d, midfoot_3d (mean of two).
+        Dict with left_ankle_3d, right_ankle_3d, midfoot_3d, and debug fields.
+        Returns None if no ankle could be mapped into the point cloud.
     """
     npz = np.load(amb3r_npz_path, allow_pickle=True)
     pts_per_frame = npz["points_per_frame"]  # (T, H, W, 3)
@@ -698,7 +706,7 @@ def find_feet_3d(amb3r_npz_path, pose_results_path):
     with open(pose_results_path) as f:
         pose = json.load(f)
 
-    # Best frame = highest combined ankle confidence
+    # Best frame = highest combined ankle confidence across left/right.
     image_names = sorted(pose.keys())
     best = None
     best_score = -1.0
@@ -732,17 +740,28 @@ def find_feet_3d(amb3r_npz_path, pose_results_path):
             return None
         return patch[valid].mean(axis=0)
 
-    l_3d = lookup(l_ankle_kp.get("x", 0), l_ankle_kp.get("y", 0))
-    r_3d = lookup(r_ankle_kp.get("x", 0), r_ankle_kp.get("y", 0))
+    left_3d = lookup(l_ankle_kp.get("x", 0), l_ankle_kp.get("y", 0))
+    right_3d = lookup(r_ankle_kp.get("x", 0), r_ankle_kp.get("y", 0))
 
-    if l_3d is None or r_3d is None:
+    if left_3d is None and right_3d is None:
         return None
 
-    midfoot = (np.array(l_3d) + np.array(r_3d)) / 2.0
+    if left_3d is None:
+        midfoot = np.array(right_3d)
+        used_ankles = ["right"]
+    elif right_3d is None:
+        midfoot = np.array(left_3d)
+        used_ankles = ["left"]
+    else:
+        midfoot = (np.array(left_3d) + np.array(right_3d)) / 2.0
+        used_ankles = ["left", "right"]
+
     return {
-        "left_ankle_3d": l_3d.tolist(),
-        "right_ankle_3d": r_3d.tolist(),
+        "left_ankle_3d": left_3d.tolist() if left_3d is not None else None,
+        "right_ankle_3d": right_3d.tolist() if right_3d is not None else None,
         "midfoot_3d": midfoot.tolist(),
+        "ankle_count": len(used_ankles),
+        "used_ankles": used_ankles,
         "frame_used": frame_idx,
         "ankle_confidence_sum": float(best_score),
     }
@@ -750,18 +769,15 @@ def find_feet_3d(amb3r_npz_path, pose_results_path):
 
 def compute_distance_to_feet(belly_button_3d, feet_info):
     """Compute the 3D Euclidean distance from the belly button to the
-    midpoint of the two ankles.
+    midfoot proxy derived from ankle detections.
 
-    We deliberately do NOT compute a "distance to ground" here:
-    estimating ground from the point cloud (taking an extreme percentile
-    along a derived vertical axis) was found to be unreliable — it
-    fluctuates with whatever happens to be the lowest captured surface
-    (shoes, mat, partial floor coverage) and with the chosen vertical
-    direction. Ankle-to-belly-button is anatomically anchored and stable.
+    This is a more robust cue for fundal/belly evaluation than trying to
+    infer the floor plane from sparse point cloud data.
 
     Returns:
-        Dict with distance_belly_to_midfeet_cm + the 3D positions used.
-        Or `{"error": ...}` if pose couldn't find the feet.
+        Dict with distance_belly_to_midfeet_cm, the 3D points used, and
+        a copy of the ankle detections. If feet_info is missing, returns
+        an error dictionary.
     """
     bb = np.array(belly_button_3d)
     if feet_info is None:
@@ -773,10 +789,12 @@ def compute_distance_to_feet(belly_button_3d, feet_info):
     return {
         "belly_button_3d": belly_button_3d,
         "midfoot_3d": midfoot.tolist(),
-        "left_ankle_3d": feet_info["left_ankle_3d"],
-        "right_ankle_3d": feet_info["right_ankle_3d"],
+        "left_ankle_3d": feet_info.get("left_ankle_3d"),
+        "right_ankle_3d": feet_info.get("right_ankle_3d"),
+        "ankle_count": feet_info.get("ankle_count"),
+        "used_ankles": feet_info.get("used_ankles"),
         "distance_belly_to_midfeet_cm": d_feet_m * 100,
-        "frame_used_for_feet": feet_info["frame_used"],
+        "frame_used_for_feet": feet_info.get("frame_used"),
     }
 
 
@@ -785,6 +803,398 @@ def compute_distance_to_feet(belly_button_3d, feet_info):
 def compute_distance_to_ground(belly_button_3d, feet_info,
                                  point_cloud_npz_path=None, protrusion_dir=None):
     return compute_distance_to_feet(belly_button_3d, feet_info)
+
+
+def _lookup_point3d(pts_per_frame, frame_idx, px, py, radius=2):
+    """Lookup a 3D point in the AMB3R point map for a 2D pixel coordinate."""
+    T, H, W, _ = pts_per_frame.shape
+    ix = max(0, min(int(round(px)), W - 1))
+    iy = max(0, min(int(round(py)), H - 1))
+    patch = pts_per_frame[frame_idx,
+                          max(0, iy - radius):iy + radius + 1,
+                          max(0, ix - radius):ix + radius + 1]
+    valid = np.linalg.norm(patch, axis=-1) > 0.001
+    if valid.sum() == 0:
+        return None
+    return patch[valid].mean(axis=0)
+
+
+def _best_pose_frame_by_confidence(pose, keypoint_names):
+    """Select the pose frame with the highest sum of selected keypoint scores."""
+    best = None
+    best_score = -1.0
+    for frame_idx, img_name in enumerate(sorted(pose.keys())):
+        persons = pose[img_name].get("persons", [])
+        if not persons:
+            continue
+        lk = persons[0].get("leg_keypoints", {})
+        score = sum(lk.get(name, {}).get("score", 0.0) for name in keypoint_names)
+        if score > best_score:
+            best_score = score
+            best = (frame_idx, img_name, lk)
+    return best
+
+
+def find_pubis_3d(amb3r_npz_path, pose_results_path):
+    """Map left/right hip 2D pose keypoints to 3D and return the pubic proxy."""
+    npz = np.load(amb3r_npz_path, allow_pickle=True)
+    pts_per_frame = npz["points_per_frame"]  # (T, H, W, 3)
+
+    with open(pose_results_path) as f:
+        pose = json.load(f)
+
+    best = _best_pose_frame_by_confidence(pose, ["left_hip", "right_hip"])
+    if best is None:
+        return None
+
+    frame_idx, img_name, leg_kps = best
+    left_hip = leg_kps.get("left_hip", {})
+    right_hip = leg_kps.get("right_hip", {})
+    left_3d = _lookup_point3d(pts_per_frame, frame_idx,
+                              left_hip.get("x", 0), left_hip.get("y", 0))
+    right_3d = _lookup_point3d(pts_per_frame, frame_idx,
+                               right_hip.get("x", 0), right_hip.get("y", 0))
+
+    if left_3d is None and right_3d is None:
+        return None
+
+    if left_3d is not None and right_3d is not None:
+        pubis_3d = ((left_3d + right_3d) / 2.0).tolist()
+        used_hips = ["left", "right"]
+    elif left_3d is not None:
+        pubis_3d = left_3d.tolist()
+        used_hips = ["left"]
+    else:
+        pubis_3d = right_3d.tolist()
+        used_hips = ["right"]
+
+    return {
+        "left_hip_3d": left_3d.tolist() if left_3d is not None else None,
+        "right_hip_3d": right_3d.tolist() if right_3d is not None else None,
+        "pubis_3d": pubis_3d,
+        "used_hips": used_hips,
+        "hip_confidence_sum": float(left_hip.get("score", 0.0) + right_hip.get("score", 0.0)),
+        "frame_used": frame_idx,
+        "image_name": img_name,
+    }
+
+
+def _compute_fundal_height_from_pubis(belly_button_3d, pubis_info,
+                                      protrusion_dir=None):
+    """Compute fundal height from the belly button apex and pubic symphysis proxy."""
+    bb = np.asarray(belly_button_3d, dtype=float)
+    pubis = np.asarray(pubis_info["pubis_3d"], dtype=float)
+    euclidean_cm = float(np.linalg.norm(bb - pubis) * 100.0)
+    result = {
+        "method": "hip_mean_pubis_euclidean",
+        "fundal_height_cm": euclidean_cm,
+        "apex_position_3d": bb.tolist(),
+        "pubis_position_3d": pubis.tolist(),
+        "used_hips": pubis_info.get("used_hips"),
+        "hip_confidence_sum": pubis_info.get("hip_confidence_sum"),
+        "frame_used": pubis_info.get("frame_used"),
+        "image_name": pubis_info.get("image_name"),
+    }
+    if protrusion_dir is not None:
+        axis = np.asarray(protrusion_dir, dtype=float)
+        axis = axis / (np.linalg.norm(axis) + 1e-12)
+        height_along_axis_cm = float(((bb - pubis) @ axis) * 100.0)
+        result["fundal_height_along_protrusion_cm"] = height_along_axis_cm
+    return result
+
+
+def compute_fundal_height_proxy(mesh, belly_button_info, plane_point,
+                                protrusion_dir, feet_info=None,
+                                pubis_info=None):
+    """Compute a fundal-height proxy from the belly mesh using a hip-derived
+    pubic symphysis proxy supplied in `pubis_info`.
+
+    This implementation requires `pubis_info` (from `find_pubis_3d`) and
+    will return an error if the hip-derived pubis is not available. The
+    previous geometric midline "lower-band" fallback has been removed.
+    """
+    if not belly_button_info or "position_3d" not in belly_button_info:
+        return {"error": "missing belly_button_info"}
+
+    if not pubis_info or "pubis_3d" not in pubis_info:
+        return {"error": "missing pubis_info (hip-derived pubis required)"}
+
+    result = _compute_fundal_height_from_pubis(
+        belly_button_info["position_3d"], pubis_info,
+        protrusion_dir=protrusion_dir,
+    )
+    if feet_info is not None:
+        result.update({
+            "distance_belly_to_midfeet_cm": feet_info.get("distance_belly_to_midfeet_cm"),
+            "ankle_count": feet_info.get("ankle_count"),
+        })
+    return result
+
+
+def _estimate_symphysis_proxy(mesh, belly_button_3d, plane_point,
+                              protrusion_dir, lateral_radius=0.08,
+                              lower_percentile=10.0):
+    """Estimate a pubic symphysis proxy along the belly midline.
+
+    Geometric fallback: search near the belly midline axis for low-height
+    points (lower percentile) and return the lowest candidate as a pubis proxy.
+    Returns (pubis_point_3d, pubis_height_along_axis) or (None, None).
+    """
+    V = np.asarray(mesh.vertices, dtype=float)
+    apex = np.asarray(belly_button_3d, dtype=float)
+    axis = np.asarray(protrusion_dir, dtype=float)
+    axis = axis / (np.linalg.norm(axis) + 1e-12)
+
+    perp_dist = np.linalg.norm(np.cross(V - apex, axis), axis=1)
+    candidates = V[perp_dist <= lateral_radius]
+    if len(candidates) < 20:
+        candidates = V[perp_dist <= lateral_radius * 2.0]
+    if len(candidates) < 10:
+        return None, None
+
+    heights = (candidates - plane_point) @ axis
+    threshold = np.percentile(heights, lower_percentile)
+    pubis_candidates = candidates[heights <= threshold]
+    if len(pubis_candidates) == 0:
+        pubis_candidates = candidates
+        heights = (pubis_candidates - plane_point) @ axis
+
+    idx = int(np.argmin(heights))
+    pubis_point = pubis_candidates[idx]
+    pubis_height = float(heights[idx])
+    return pubis_point.tolist(), pubis_height
+
+
+def compute_fundal_height_fallback(mesh, belly_button_info, plane_point,
+                                   protrusion_dir, feet_info=None,
+                                   lateral_radius=0.08, lower_percentile=10.0):
+    """Geometric midline fallback for fundal height (used only on error).
+
+    Returns the same result structure as `compute_fundal_height_proxy`.
+    """
+    if not belly_button_info or "position_3d" not in belly_button_info:
+        return {"error": "missing belly_button_info"}
+
+    apex = np.asarray(belly_button_info["position_3d"], dtype=float)
+    axis = np.asarray(protrusion_dir, dtype=float)
+    axis = axis / (np.linalg.norm(axis) + 1e-12)
+    apex_height = (apex - plane_point) @ axis
+
+    pubis_point, pubis_height = _estimate_symphysis_proxy(
+        mesh, apex, plane_point, protrusion_dir,
+        lateral_radius=lateral_radius,
+        lower_percentile=lower_percentile,
+    )
+    if pubis_point is None:
+        return {"error": "could not estimate symphysis proxy"}
+
+    height_cm = float(max(0.0, (apex_height - pubis_height) * 100.0))
+    result = {
+        "method": "midline_lower_band",
+        "fundal_height_cm": height_cm,
+        "apex_position_3d": apex.tolist(),
+        "pubis_position_3d": pubis_point,
+        "apex_height_cm": float((apex_height - pubis_height) * 100.0),
+        "protrusion_height_cm": belly_button_info.get("protrusion_height_cm"),
+        "pubis_proxy_height_cm": float(pubis_height * 100.0),
+        "lateral_radius_m": lateral_radius,
+        "lower_percentile": lower_percentile,
+    }
+    if feet_info is not None:
+        result.update({
+            "distance_belly_to_midfeet_cm": feet_info.get("distance_belly_to_midfeet_cm"),
+            "ankle_count": feet_info.get("ankle_count"),
+        })
+    return result
+
+
+def compute_craniocaudal_axis(amb3r_npz_path, pose_results_path):
+    """
+    Cranio-caudal axis = direction from ankles to shoulders (body vertical axis).
+    Derived from pose keypoints mapped into 3D.
+    
+    Returns unit vector pointing cranially (feet → head direction).
+    """
+    npz = np.load(amb3r_npz_path, allow_pickle=True)
+    pts_per_frame = npz["points_per_frame"]  # (T, H, W, 3)
+
+    with open(pose_results_path) as f:
+        pose = json.load(f)
+
+    # Use the frame with best shoulder + ankle confidence
+    best = None
+    best_score = -1.0
+    for frame_idx, img_name in enumerate(sorted(pose.keys())):
+        if frame_idx >= pts_per_frame.shape[0]:
+            break
+        persons = pose[img_name].get("persons", [])
+        if not persons:
+            continue
+        lk = persons[0].get("leg_keypoints", {})
+        uk = persons[0].get("upper_keypoints", {})  # adjust key to your schema
+        score = (lk.get("left_ankle", {}).get("score", 0) +
+                 lk.get("right_ankle", {}).get("score", 0) +
+                 uk.get("left_shoulder", {}).get("score", 0) +
+                 uk.get("right_shoulder", {}).get("score", 0))
+        if score > best_score:
+            best_score = score
+            best = (frame_idx, lk, uk)
+
+    if best is None:
+        return None
+
+    frame_idx, lk, uk = best
+
+    # Map to 3D
+    def kp3d(kp):
+        return _lookup_point3d(pts_per_frame, frame_idx,
+                               kp.get("x", 0), kp.get("y", 0))
+
+    pts_caudal = [p for p in [
+        kp3d(lk.get("left_ankle", {})),
+        kp3d(lk.get("right_ankle", {})),
+    ] if p is not None]
+
+    pts_cranial = [p for p in [
+        kp3d(uk.get("left_shoulder", {})),
+        kp3d(uk.get("right_shoulder", {})),
+    ] if p is not None]
+
+    if not pts_caudal or not pts_cranial:
+        return None
+
+    caudal_3d = np.mean(pts_caudal, axis=0)   # ankle midpoint
+    cranial_3d = np.mean(pts_cranial, axis=0)  # shoulder midpoint
+
+    axis = cranial_3d - caudal_3d
+    axis_norm = np.linalg.norm(axis)
+    if axis_norm < 1e-6:
+        return None
+
+    return {
+        "craniocaudal_axis": (axis / axis_norm).tolist(),
+        "caudal_point_3d": caudal_3d.tolist(),    # ankle midpoint
+        "cranial_point_3d": cranial_3d.tolist(),   # shoulder midpoint
+        "frame_used": frame_idx,
+    }
+
+def find_fundal_point(mesh, pubis_info, craniocaudal_info,
+                      protrusion_dir, search_above_pubis_m=0.30):
+    """
+    Find the fundal point = topmost point of the uterine bulge.
+    
+    Strategy:
+        1. Project all mesh vertices onto the cranio-caudal axis
+        2. Only consider vertices that are:
+           a. Above the pubis (cranial to it) along the CC axis
+           b. On the anterior (belly-protruding) half of the mesh
+        3. Among those, the vertex with maximum CC-axis projection = fundus
+    
+    Args:
+        mesh: belly TriangleMesh
+        pubis_info: from find_pubis_3d()
+        craniocaudal_info: from compute_craniocaudal_axis()
+        protrusion_dir: belly outward normal (from fit_back_plane)
+        search_above_pubis_m: only look this far above pubis (default 30cm)
+    
+    Returns:
+        Dict with fundal point 3D position
+    """
+    V = np.asarray(mesh.vertices)
+    if len(V) == 0:
+        return {"error": "empty mesh"}
+
+    cc_axis = np.asarray(craniocaudal_info["craniocaudal_axis"], dtype=float)
+    cc_axis = cc_axis / (np.linalg.norm(cc_axis) + 1e-12)
+
+    pubis_3d = np.asarray(pubis_info["pubis_3d"], dtype=float)
+    prot_dir = np.asarray(protrusion_dir, dtype=float)
+    prot_dir = prot_dir / (np.linalg.norm(prot_dir) + 1e-12)
+
+    # Project all vertices onto CC axis
+    pubis_cc_height = pubis_3d @ cc_axis
+    vertex_cc_heights = V @ cc_axis
+
+    # Filter 1: must be above pubis along CC axis
+    above_pubis = vertex_cc_heights > pubis_cc_height
+
+    # Filter 2: must be on the anterior (protruding) half
+    # i.e. protrusion component must be positive relative to mesh centroid
+    centroid = V.mean(axis=0)
+    anterior = (V - centroid) @ prot_dir > 0
+
+    # Filter 3: not too far cranially (avoids chest region)
+    within_range = vertex_cc_heights < (pubis_cc_height + search_above_pubis_m)
+
+    mask = above_pubis & anterior & within_range
+
+    if mask.sum() == 0:
+        # Relax filter 3
+        mask = above_pubis & anterior
+    if mask.sum() == 0:
+        # Last resort: just above pubis
+        mask = above_pubis
+
+    candidate_vertices = V[mask]
+    candidate_heights = vertex_cc_heights[mask]
+
+    # Fundal point = vertex with maximum CC-axis height
+    fundal_idx = int(np.argmax(candidate_heights))
+    fundal_3d = candidate_vertices[fundal_idx]
+
+    return {
+        "fundal_point_3d": fundal_3d.tolist(),
+        "fundal_cc_height_cm": float(candidate_heights[fundal_idx] * 100),
+        "pubis_cc_height_cm": float(pubis_cc_height * 100),
+        "n_candidates": int(mask.sum()),
+        "method": "max_craniocaudal_projection",
+    }
+
+
+def compute_fundal_height_geodesic(mesh, pubis_info, fundal_info):
+    """
+    Compute geodesic distance on belly mesh surface from pubis to fundal point.
+    Uses potpourri3d heat method (O(n), accurate on curved surfaces).
+    
+    Install: pip install potpourri3d
+    """
+    try:
+        import potpourri3d as pp3d
+    except ImportError:
+        raise ImportError("pip install potpourri3d")
+
+    V = np.asarray(mesh.vertices, dtype=float)
+    F = np.asarray(mesh.triangles, dtype=int)
+
+    pubis_3d = np.asarray(pubis_info["pubis_3d"], dtype=float)
+    fundal_3d = np.asarray(fundal_info["fundal_point_3d"], dtype=float)
+
+    # Find nearest mesh vertices to pubis and fundal point
+    def nearest_vertex(target):
+        dists = np.linalg.norm(V - target, axis=1)
+        return int(np.argmin(dists))
+
+    pubis_v_idx = nearest_vertex(pubis_3d)
+    fundal_v_idx = nearest_vertex(fundal_3d)
+
+    # Compute geodesic distances from pubis vertex
+    solver = pp3d.MeshHeatMethodDistanceSolver(V, F)
+    dists = solver.compute_distance(pubis_v_idx)
+
+    geodesic_m = float(dists[fundal_v_idx])
+
+    return {
+        "fundal_height_geodesic_cm": geodesic_m * 100,
+        "fundal_height_euclidean_cm": float(
+            np.linalg.norm(fundal_3d - pubis_3d) * 100),
+        "pubis_vertex_idx": pubis_v_idx,
+        "fundal_vertex_idx": fundal_v_idx,
+        "pubis_3d": pubis_3d.tolist(),
+        "fundal_3d": fundal_3d.tolist(),
+        "method": "heat_method_geodesic",
+    }
+
+
 
 
 # ─── Top-level orchestration helper ───────────────────────────────────
@@ -875,6 +1285,41 @@ def run_belly_pipeline(amb3r_npz_path, segmentation_dir, output_dir,
         print(f"  Method: {bb.get('method', '?')}, "
               f"convergence fraction: {bb.get('convergence_fraction', 0):.2%}")
 
+    pubis_info = None
+    if pose_results_path and os.path.exists(pose_results_path):
+        pubis_info = find_pubis_3d(amb3r_npz_path, pose_results_path)
+        results["pubis"] = pubis_info
+        if pubis_info is None:
+            print("  Could not map hip keypoints to 3D pubis proxy")
+        else:
+            print(f"  Pubis proxy from hips: {pubis_info['used_hips']} on frame {pubis_info['frame_used']}")
+
+    fundal = compute_fundal_height_proxy(
+        mesh, bb, plane_point, protrusion_dir,
+        feet_info=None,
+        pubis_info=pubis_info,
+    )
+    # If hip-derived pubis is missing or an error occurred, fall back to
+    # the geometric midline estimator only as a backup.
+    if "error" in fundal:
+        print(f"  Fundal proxy (hip) error: {fundal.get('error')}; trying geometric fallback")
+        fallback = compute_fundal_height_fallback(
+            mesh, bb, plane_point, protrusion_dir,
+            feet_info=None,
+        )
+        if "error" in fallback:
+            results["fundal_height"] = {"error": "both hip proxy and geometric fallback failed"}
+            print("  Both fundal-estimation methods failed")
+        else:
+            fallback["fallback_used"] = True
+            results["fundal_height"] = fallback
+            print(f"  Fundal height fallback: {fallback['fundal_height_cm']:.1f} cm (method={fallback['method']})")
+    else:
+        results["fundal_height"] = fundal
+        print(f"  Fundal height proxy: {fundal['fundal_height_cm']:.1f} cm "
+              f"(method={fundal['method']})")
+        print(f"  Fundal height proxy not available: {fundal.get('error')}")
+
     if pose_results_path and os.path.exists(pose_results_path):
         print("\n[Belly] Step 5: distance from belly button to feet (ankle-based)...")
         feet = find_feet_3d(amb3r_npz_path, pose_results_path)
@@ -886,12 +1331,31 @@ def run_belly_pipeline(amb3r_npz_path, segmentation_dir, output_dir,
         elif "error" in dist:
             print(f"  (no distance computed: {dist['error']})")
 
+    # CC axis
+    if pose_results_path and os.path.exists(pose_results_path):
+        print("\n[Belly] Computing cranio-caudal axis from pose...")
+        cc_info = compute_craniocaudal_axis(amb3r_npz_path, pose_results_path)
+        results["craniocaudal_axis"] = cc_info
+
+        if cc_info and pubis_info:
+            print("\n[Belly] Finding fundal point (top of uterus)...")
+            fundal_info = find_fundal_point(
+                mesh, pubis_info, cc_info, protrusion_dir
+            )
+            results["fundal_point"] = fundal_info
+            print(f"  Fundal point: {[round(x*100,1) for x in fundal_info['fundal_point_3d']]} cm")
+
+            print("\n[Belly] Computing geodesic fundal height...")
+            fh = compute_fundal_height_geodesic(mesh, pubis_info, fundal_info)
+            results["fundal_height_geodesic"] = fh
+            print(f"  Fundal height (geodesic): {fh['fundal_height_geodesic_cm']:.1f} cm")
+            print(f"  Fundal height (euclidean): {fh['fundal_height_euclidean_cm']:.1f} cm")
+
     out_json = os.path.join(output_dir, "belly_results.json")
     with open(out_json, "w") as f:
         json.dump(results, f, indent=2)
     print(f"\n[Belly] Saved results: {out_json}")
     return results
-
 
 if __name__ == "__main__":
     import argparse

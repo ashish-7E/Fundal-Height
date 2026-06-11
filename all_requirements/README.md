@@ -7,7 +7,7 @@ Use these on a fresh Ubuntu machine to recreate each environment exactly.
 
 | Folder | conda env | Used for |
 |--------|-----------|----------|
-| [`leg_pipeline/`](leg_pipeline/) | `leg_pipeline` | Main orchestration, calibration tools, measurement maths, visualization, the web front end (the env you run the orchestrators in) |
+| [`fundal_pipeline/`](fundal_pipeline/) | `fundal_pipeline` | Main orchestration, calibration tools, measurement maths, visualization, the web front end (the env you run the orchestrators in) |
 | [`vv_sam3/`](vv_sam3/) | `vv_sam3` | SAM3 segmentation (`src/pipeline/run_sam3.py`) |
 | [`vv_vggt/`](vv_vggt/) | `vv_vggt` | VGGT 3D reconstruction (`src/pipeline/run_vggt.py`) |
 | [`amb3r/`](amb3r/) | `amb3r` | AMB3R metric reconstruction (`src/pipeline/run_amb3r.py`) |
@@ -30,7 +30,7 @@ Run these one at a time from the project root on a clean Ubuntu install with
 Miniconda or Anaconda already set up:
 
 ```bash
-conda env create -f all_requirements/leg_pipeline/environment.yml
+conda env create -f all_requirements/fundal_pipeline/environment.yml
 conda env create -f all_requirements/vv_sam3/environment.yml
 conda env create -f all_requirements/vv_vggt/environment.yml
 conda env create -f all_requirements/amb3r/environment.yml
@@ -52,7 +52,7 @@ conda create --name <env> --file all_requirements/<env>/requirements.txt
 
 ```bash
 # from the project root, with each env name as appropriate
-for env in leg_pipeline vv_sam3 vv_vggt amb3r pose_env; do
+for env in fundal_pipeline vv_sam3 vv_vggt amb3r pose_env; do
   conda env export -n "$env" \
     | grep -v '^prefix:' \
     > "all_requirements/$env/environment.yml"
@@ -93,7 +93,7 @@ elsewhere:
 ## Sanity check after creation
 
 ```bash
-conda activate leg_pipeline   && python -c "import open3d, cv2, trimesh, flask; print('leg_pipeline OK')"
+conda activate fundal_pipeline   && python -c "import open3d, cv2, trimesh, flask; print('fundal_pipeline OK')"
 conda activate vv_sam3        && python -c "import torch; print('sam3 cuda:', torch.cuda.is_available())"
 conda activate vv_vggt        && python -c "import torch; print('vggt cuda:', torch.cuda.is_available())"
 conda activate amb3r          && python -c "import torch; print('amb3r cuda:', torch.cuda.is_available())"

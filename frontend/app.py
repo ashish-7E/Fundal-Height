@@ -30,7 +30,6 @@ JOBS_LOCK = threading.Lock()
 PICKERS = {}
 PICKER_PORTS = {
     "scale": 8090,
-    "anterior": 8091,
     "seed": 8092,
 }
 
@@ -41,7 +40,7 @@ INDEX_HTML = """
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Leg + Fundal Pipeline Front End</title>
+  <title>Fundal Pipeline Front End</title>
   <style>
     :root {
       --bg: #f2eee7;
@@ -300,18 +299,18 @@ INDEX_HTML = """
   <div class="shell">
     <div class="hero">
       <section class="card hero-copy">
-        <h1>Leg and Fundal Pipeline Front End</h1>
+        <h1>Fundal Pipeline Front End</h1>
         <p>
-          This wrapper keeps the full workflow in one place: choose the pipeline,
-          launch the manual scaler, launch the leg anterior-frame picker or fundal seed picker,
-          run the pipeline, then open the result you want from the finished output folder.
+          This wrapper keeps the full workflow in one place: run the fundal pipeline,
+          launch the manual scaler and the fundal seed picker,
+          then open the result you want from the finished output folder.
         </p>
       </section>
       <aside class="card hero-note">
         <div>
           <h2>Expected flow</h2>
           <ul>
-            <li>Pick `leg` or `fundal`.</li>
+            <li>Pick the fundal pipeline.</li>
             <li>Point the app at a video or extracted frames directory.</li>
             <li>Use the embedded picker tools before the main run.</li>
             <li>Start the job and watch the orchestrator log stream.</li>
@@ -330,7 +329,6 @@ INDEX_HTML = """
             <div>
               <label for="pipeline_kind">Pipeline</label>
               <select id="pipeline_kind">
-                <option value="leg">Leg pipeline</option>
                 <option value="fundal">Fundal pipeline</option>
               </select>
             </div>
@@ -379,23 +377,10 @@ INDEX_HTML = """
               <label for="seed_path">Fundal seed JSON</label>
               <input id="seed_path" type="text">
             </div>
-            <div id="anterior_wrap">
-              <label for="anterior_json">Anterior picker JSON</label>
-              <input id="anterior_json" type="text">
-            </div>
-          </div>
-
-          <div class="row">
-            <div>
-              <label for="anterior_frame">Anterior frame override</label>
-              <input id="anterior_frame" type="text" placeholder="Optional direct frame filename">
-            </div>
-            <div></div>
           </div>
 
           <div class="button-row">
             <button id="btn_scale">Open Scale Picker</button>
-            <button class="alt" id="btn_anterior">Open Anterior Picker</button>
             <button class="alt" id="btn_seed">Open Fundal Seed Picker</button>
           </div>
           <div class="hint">
@@ -446,7 +431,6 @@ INDEX_HTML = """
 
   <script>
     const subjectOptions = {
-      leg: [{value: "standing", label: "standing"}],
       fundal: [
         {value: "pregnant", label: "pregnant"},
         {value: "balloon", label: "balloon"},
@@ -479,8 +463,6 @@ INDEX_HTML = """
       el("seed_path_wrap").classList.toggle("hidden", kind !== "fundal" || el("use_seed_picker").value !== "use_seed");
       el("btn_seed").classList.toggle("hidden", kind !== "fundal");
       el("btn_seed").disabled = kind !== "fundal" || el("use_seed_picker").value !== "use_seed";
-      el("anterior_wrap").classList.toggle("hidden", kind !== "leg");
-      el("btn_anterior").classList.toggle("hidden", kind !== "leg");
       if (kind !== "fundal") {
         el("use_seed_picker").value = "no_seed";
       }
@@ -503,7 +485,6 @@ INDEX_HTML = """
       el("output_dir").value = data.output_dir || "";
       el("scale_path").value = data.scale_path || "";
       el("seed_path").value = data.seed_path || "";
-      el("anterior_json").value = data.anterior_json || "";
     }
 
     function payloadBase() {
@@ -515,8 +496,6 @@ INDEX_HTML = """
         scale_path: el("scale_path").value.trim(),
         seed_path: el("use_seed_picker").value === "use_seed" ? el("seed_path").value.trim() : "",
         use_seed_picker: el("use_seed_picker").value,
-        anterior_json: el("anterior_json").value.trim(),
-        anterior_frame: el("anterior_frame").value.trim(),
         n_frames: Number(el("n_frames").value),
         recon_max_frames: Number(el("recon_max_frames").value),
         recon_model: "vggt",
@@ -532,7 +511,6 @@ INDEX_HTML = """
     async function launchPicker(kind) {
       const labels = {
         scale: "scale picker",
-        anterior: "anterior picker",
         seed: "fundal seed picker"
       };
       const pickerTab = window.open("", "_blank");
@@ -599,9 +577,6 @@ INDEX_HTML = """
         }
         alert(data.error);
         return;
-      }
-      if (kind === "anterior" && data.output_path) {
-        el("anterior_json").value = data.output_path;
       }
       if (kind === "scale" && data.output_path) {
         el("scale_path").value = data.output_path;
@@ -732,7 +707,6 @@ INDEX_HTML = """
     el("use_seed_picker").addEventListener("change", syncVisibility);
     el("btn_defaults").addEventListener("click", deriveDefaults);
     el("btn_scale").addEventListener("click", () => launchPicker("scale"));
-    el("btn_anterior").addEventListener("click", () => launchPicker("anterior"));
     el("btn_seed").addEventListener("click", () => launchPicker("seed"));
     el("btn_run").addEventListener("click", startJob);
     el("btn_open_output").addEventListener("click", openSelectedOutput);
@@ -1083,18 +1057,15 @@ def _derived_paths(pipeline_kind: str, input_path_raw: str):
         stem = input_path.name.rstrip("/\\")
         scale_path = input_path / "scale_calibration.json"
         seed_path = input_path / "belly_seed.json"
-        anterior_path = input_path / "anterior_frame.json"
     else:
         stem = input_path.stem
         scale_path = input_path.with_name(f"{stem}_scale.json")
         seed_path = input_path.with_name(f"{stem}_seed.json")
-        anterior_path = input_path.with_name(f"{stem}_anterior.json")
     output_dir = PROJECT_DIR / "data" / "output" / stem
     return {
         "output_dir": _project_relative(output_dir),
         "scale_path": _project_relative(scale_path),
         "seed_path": _project_relative(seed_path),
-        "anterior_json": _project_relative(anterior_path),
     }
 
 
@@ -1238,38 +1209,24 @@ def _picker_worker(token: str, data: dict):
         PICKERS[token]["port"] = port
         PICKERS[token]["status_message"] = "Starting picker server"
 
-        if picker_kind == "anterior":
-            output_path_raw = (data.get("anterior_json") or "").strip()
+        if picker_kind == "seed":
+            output_path_raw = (data.get("seed_path") or "").strip()
             if not output_path_raw:
-                output_path_raw = _derived_paths(data.get("pipeline_kind", "leg"), input_path_raw).get("anterior_json", "")
-            output_path = (PROJECT_DIR / output_path_raw).resolve() if not Path(output_path_raw).is_absolute() else Path(output_path_raw).resolve()
-            cmd = [
-                sys.executable,
-                str(SRC_DIR / "calibration" / "anterior_picker.py"),
-                input_flag, str(prepared_input),
-                "--output", str(output_path),
-                "--port", str(port),
-                "--n_frames", str(n_frames),
-            ]
+                output_path_raw = _derived_paths(data.get("pipeline_kind", "fundal"), input_path_raw).get("seed_path", "")
         else:
-            if picker_kind == "seed":
-                output_path_raw = (data.get("seed_path") or "").strip()
-                if not output_path_raw:
-                    output_path_raw = _derived_paths(data.get("pipeline_kind", "fundal"), input_path_raw).get("seed_path", "")
-            else:
-                output_path_raw = (data.get("scale_path") or "").strip()
-                if not output_path_raw:
-                    output_path_raw = _derived_paths(data.get("pipeline_kind", "leg"), input_path_raw).get("scale_path", "")
-            output_path = (PROJECT_DIR / output_path_raw).resolve() if not Path(output_path_raw).is_absolute() else Path(output_path_raw).resolve()
-            cmd = [
-                sys.executable,
-                str(SRC_DIR / "calibration" / "scale_picker.py"),
-                input_flag, str(prepared_input),
-                "--output", str(output_path),
-                "--port", str(port),
-            ]
-            if picker_kind == "seed":
-                cmd.extend(["--mode", "seed"])
+            output_path_raw = (data.get("scale_path") or "").strip()
+            if not output_path_raw:
+                output_path_raw = _derived_paths(data.get("pipeline_kind", "fundal"), input_path_raw).get("scale_path", "")
+        output_path = (PROJECT_DIR / output_path_raw).resolve() if not Path(output_path_raw).is_absolute() else Path(output_path_raw).resolve()
+        cmd = [
+            sys.executable,
+            str(SRC_DIR / "calibration" / "scale_picker.py"),
+            input_flag, str(prepared_input),
+            "--output", str(output_path),
+            "--port", str(port),
+        ]
+        if picker_kind == "seed":
+            cmd.extend(["--mode", "seed"])
 
         _picker_log(token, "Launching picker process")
         process = _start_background_process(cmd, PROJECT_DIR)
@@ -1316,27 +1273,14 @@ def _summary_cards(job):
         {"label": "Output Dir", "value": _project_relative(output_dir)},
         {"label": "Status", "value": job["status"]},
     ]
-    if pipeline == "leg":
-        data = _read_json(output_dir / "leg_assessment.json") or {}
-        if data:
-            left_vol = ((data.get("lower_leg_volume_left") or {}).get("volume_cm3"))
-            right_vol = ((data.get("lower_leg_volume_right") or {}).get("volume_cm3"))
-            cards.extend([
-                {"label": "Overall Assessment", "value": data.get("overall_assessment") or "n/a"},
-                {"label": "Method", "value": data.get("primary_method") or "n/a"},
-                {"label": "Left Leg", "value": (data.get("left") or {}).get("classification") or "n/a"},
-                {"label": "Right Leg", "value": (data.get("right") or {}).get("classification") or "n/a"},
-                {"label": "Left Volume", "value": f"{left_vol:.0f} cm³" if isinstance(left_vol, (int, float)) else "n/a"},
-                {"label": "Right Volume", "value": f"{right_vol:.0f} cm³" if isinstance(right_vol, (int, float)) else "n/a"},
-            ])
-    else:
-        data = _read_json(output_dir / "belly" / "belly_results.json") or {}
-        volume = ((data.get("volume") or {}).get("bulge_volume_cm3"))
-        dist = ((data.get("distances") or {}).get("distance_belly_to_midfeet_cm"))
-        cards.extend([
-            {"label": "Bulge Volume", "value": f"{volume:.1f} cm³" if isinstance(volume, (int, float)) else "n/a"},
-            {"label": "Belly To Midfeet", "value": f"{dist:.1f} cm" if isinstance(dist, (int, float)) else "n/a"},
-        ])
+    # Fundal/belly pipeline summary
+    data = _read_json(output_dir / "belly" / "belly_results.json") or {}
+    volume = ((data.get("volume") or {}).get("bulge_volume_cm3"))
+    dist = ((data.get("distances") or {}).get("distance_belly_to_midfeet_cm"))
+    cards.extend([
+      {"label": "Bulge Volume", "value": f"{volume:.1f} cm³" if isinstance(volume, (int, float)) else "n/a"},
+      {"label": "Belly To Midfeet", "value": f"{dist:.1f} cm" if isinstance(dist, (int, float)) else "n/a"},
+    ])
     return cards
 
 
@@ -1344,8 +1288,6 @@ def _output_buttons(job_id: str, job):
     output_dir = Path(job["output_dir"])
     buttons = []
     debug_roots = []
-    if (output_dir / "debug" / "leg").exists():
-        debug_roots.append(output_dir / "debug" / "leg")
     if (output_dir / "debug" / "belly").exists():
         debug_roots.append(output_dir / "debug" / "belly")
     if (output_dir / "debug" / "reconstruction").exists():
@@ -1380,10 +1322,8 @@ def _build_pipeline_command(payload):
     input_path = (PROJECT_DIR / payload["input_path"]).resolve() if not Path(payload["input_path"]).is_absolute() else Path(payload["input_path"]).resolve()
     output_dir = (PROJECT_DIR / payload["output_dir"]).resolve() if not Path(payload["output_dir"]).is_absolute() else Path(payload["output_dir"]).resolve()
     cmd = [sys.executable]
-    if pipeline_kind == "leg":
-        cmd.append(str(SRC_DIR / "pipeline" / "leg_orchestrator.py"))
-    else:
-        cmd.append(str(SRC_DIR / "pipeline" / "belly_orchestrator.py"))
+    # Only the fundal/belly pipeline is supported; always use belly_orchestrator
+    cmd.append(str(SRC_DIR / "pipeline" / "belly_orchestrator.py"))
     cmd.extend(_safe_input_flag(input_path))
     cmd.extend([
         "--output_dir", str(output_dir),
@@ -1397,7 +1337,7 @@ def _build_pipeline_command(payload):
     scale_path = payload.get("scale_path", "").strip()
     derived_scale = _derived_paths(pipeline_kind, payload["input_path"]).get("scale_path", "")
     scale_abs, scale_searched = _resolve_existing_path(scale_path, derived_scale)
-    if pipeline_kind in {"leg", "fundal"} and scale_abs is None:
+    if pipeline_kind == "fundal" and scale_abs is None:
         raise RuntimeError(
             "Volume-producing workflows require a saved scale calibration JSON. "
             f"Searched scale JSON paths: {scale_searched or ['<none>']}"
@@ -1413,43 +1353,15 @@ def _build_pipeline_command(payload):
     elif payload.get("seed_usage") == "force_off":
         cmd.append("--no_seed_points")
 
-    if pipeline_kind == "leg":
-        cmd.extend(["--pose_model", payload["pose_model"]])
-        anterior_frame = payload.get("anterior_frame", "").strip()
-        anterior_json = payload.get("anterior_json", "").strip()
-        searched_paths = []
-        if not anterior_frame:
-            derived = _derived_paths("leg", payload["input_path"]).get("anterior_json", "")
-            for candidate in _candidate_paths(anterior_json) + _candidate_paths(derived):
-                searched_paths.append(str(candidate))
-                if not candidate.exists():
-                    continue
-                data = _read_json(candidate) or {}
-                frame_name = str(data.get("anterior_frame") or "").strip()
-                frame_idx = data.get("anterior_frame_idx")
-                if frame_name:
-                    anterior_frame = frame_name
-                    break
-                if frame_idx is not None and str(frame_idx).strip() != "":
-                    anterior_frame = str(frame_idx).strip()
-                    break
-        if not anterior_frame:
-            raise RuntimeError(
-                "Leg pipeline requires an anterior-frame selection. "
-                "Run the anterior picker first, or provide an anterior frame override. "
-                f"Searched anterior JSON paths: {searched_paths or ['<none>']}"
-            )
-        if anterior_frame:
-            cmd.extend(["--anterior_frame", anterior_frame])
-    else:
-        seed_path = payload.get("seed_path", "").strip()
-        if seed_path:
-            seed_abs = (PROJECT_DIR / seed_path).resolve() if not Path(seed_path).is_absolute() else Path(seed_path).resolve()
-            cmd.extend(["--seed_points", str(seed_abs)])
-        cmd.extend([
-            "--poisson_depth", str(payload["poisson_depth"]),
-            "--conf_pct_keep", str(payload["conf_pct_keep"]),
-        ])
+    # Fundal pipeline: handle optional seed points and reconstruction params
+    seed_path = payload.get("seed_path", "").strip()
+    if seed_path:
+      seed_abs = (PROJECT_DIR / seed_path).resolve() if not Path(seed_path).is_absolute() else Path(seed_path).resolve()
+      cmd.extend(["--seed_points", str(seed_abs)])
+    cmd.extend([
+      "--poisson_depth", str(payload["poisson_depth"]),
+      "--conf_pct_keep", str(payload["conf_pct_keep"]),
+    ])
 
     return cmd, output_dir
 
@@ -1488,29 +1400,14 @@ def _job_worker(job_id: str, payload):
 
 def _validate_volume_outputs(job):
     output_dir = Path(job["output_dir"])
-    if job["pipeline_kind"] == "leg":
-        assessment = _read_json(output_dir / "leg_assessment.json") or {}
-        left_vol = ((assessment.get("lower_leg_volume_left") or {}).get("volume_cm3"))
-        right_vol = ((assessment.get("lower_leg_volume_right") or {}).get("volume_cm3"))
-        slab_viz = output_dir / "debug" / "leg" / "lower_leg_volume_slabs.jpg"
-        if not isinstance(left_vol, (int, float)) and not isinstance(right_vol, (int, float)):
-            return (
-                "Run finished without estimated lower-leg volume. "
-                "Check that the scale calibration JSON contains saved clicks and that the capture produced a usable person cloud."
-            )
-        if not slab_viz.exists():
-            return (
-                "Run finished without lower-leg volume visualisation "
-                f"({slab_viz})."
-            )
-    elif job["pipeline_kind"] == "fundal":
-        results = _read_json(output_dir / "belly" / "belly_results.json") or {}
-        vol = ((results.get("volume") or {}).get("bulge_volume_cm3"))
-        if not isinstance(vol, (int, float)):
-            return (
-                "Run finished without a fundal volume estimate. "
-                "Check the scale calibration and segmentation quality."
-            )
+    # Fundal pipeline validation
+    results = _read_json(output_dir / "belly" / "belly_results.json") or {}
+    vol = ((results.get("volume") or {}).get("bulge_volume_cm3"))
+    if not isinstance(vol, (int, float)):
+      return (
+        "Run finished without a fundal volume estimate. "
+        "Check the scale calibration and segmentation quality."
+      )
     return None
 
 
@@ -1525,7 +1422,7 @@ def derive_paths():
     input_path = (data.get("input_path") or "").strip()
     if not input_path:
       return jsonify({"error": "input_path is required"}), 400
-    return jsonify(_derived_paths(data.get("pipeline_kind", "leg"), input_path))
+    return jsonify(_derived_paths(data.get("pipeline_kind", "fundal"), input_path))
 
 
 @app.post("/api/picker/start")
@@ -1717,16 +1614,11 @@ def job_summary(job_id: str):
     file_links = _output_buttons(job_id, job)
     notes = []
 
-    if job["pipeline_kind"] == "leg":
-        data = _read_json(output_dir / "leg_assessment.json") or {}
-        headline = data.get("overall_assessment") or "Leg run summary"
-        subtitle = f"Primary method: {data.get('primary_method') or 'n/a'}"
-        notes = data.get("notes") or []
-    else:
-        data = _read_json(output_dir / "belly" / "belly_results.json") or {}
-        volume = (data.get("volume") or {}).get("bulge_volume_cm3")
-        headline = "Fundal run summary"
-        subtitle = f"Bulge volume: {volume:.1f} cm³" if isinstance(volume, (int, float)) else "Volume not available"
+    data = _read_json(output_dir / "belly" / "belly_results.json") or {}
+    volume = (data.get("volume") or {}).get("bulge_volume_cm3")
+    headline = "Fundal run summary"
+    subtitle = f"Bulge volume: {volume:.1f} cm³" if isinstance(volume, (int, float)) else "Volume not available"
+    notes = data.get("notes") or []
 
     return render_template_string(
         SUMMARY_HTML,
@@ -1850,8 +1742,8 @@ def viewer_file(job_id: str, rel_path: str):
 def viewer_measurements(job_id: str):
     _resolve_job(job_id)
     # The bundled viewer expects an older per-frame clinical JSON schema.
-    # The wrapper uses dedicated summary pages for current leg/fundal metrics,
-    # and keeps the 3D viewer focused on point clouds plus image artifacts.
+    # The wrapper uses a dedicated summary page for fundal metrics and keeps
+    # the 3D viewer focused on point clouds plus image artifacts.
     return jsonify({})
 
 
@@ -1864,7 +1756,7 @@ def viewer_pipeline_results(job_id: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Frontend wrapper for the leg and fundal pipelines")
+    parser = argparse.ArgumentParser(description="Frontend wrapper for the fundal pipeline")
     parser.add_argument("--port", type=int, default=8070)
     args = parser.parse_args()
     app.run(host="0.0.0.0", port=args.port, debug=False, threaded=True)

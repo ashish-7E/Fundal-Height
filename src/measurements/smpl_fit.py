@@ -41,13 +41,6 @@ SMPL_JOINTS = {
     "left_hand": 22, "right_hand": 23,
 }
 
-# The joints we need for leg deformity
-LEG_JOINTS = {
-    "left_hip": 1, "right_hip": 2,
-    "left_knee": 4, "right_knee": 5,
-    "left_ankle": 7, "right_ankle": 8,
-}
-
 
 def chamfer_distance_one_way(src, tgt, batch_size=10000):
     """Compute one-way chamfer distance: for each point in src, find nearest in tgt.
@@ -205,9 +198,10 @@ def fit_smpl_to_pointcloud(
         loss_joints = torch.tensor(0.0, device=device)
         if initial_joints_3d:
             joints = output.joints[0] * scale  # (24, 3)
-            for name, idx in LEG_JOINTS.items():
-                if name in initial_joints_3d and initial_joints_3d[name] is not None:
-                    target = torch.tensor(initial_joints_3d[name], dtype=torch.float32, device=device)
+            for name, idx in SMPL_JOINTS.items():
+                target_coords = initial_joints_3d.get(name)
+                if target_coords is not None:
+                    target = torch.tensor(target_coords, dtype=torch.float32, device=device)
                     loss_joints += F.mse_loss(joints[idx], target)
             loss_joints *= 10.0
 
@@ -245,7 +239,7 @@ def fit_smpl_to_pointcloud(
         final_verts = (output.vertices[0] * final_scale).cpu().numpy()
         final_joints = (output.joints[0] * final_scale).cpu().numpy()  # (24, 3) or more
 
-    # Extract leg joint positions
+    # Extract joint positions
     joint_positions = {}
     for name, idx in SMPL_JOINTS.items():
         if idx < len(final_joints):
@@ -256,7 +250,6 @@ def fit_smpl_to_pointcloud(
 
     result = {
         "joints": joint_positions,
-        "leg_joints": {n: final_joints[i].tolist() for n, i in LEG_JOINTS.items()},
         "vertices": final_verts,  # (6890, 3)
         "betas": best_params["betas"][0].cpu().numpy().tolist(),
         "scale": final_scale,
@@ -273,37 +266,24 @@ def _compute_smpl_measurements(vertices, joints, scale):
     measurements = {}
 
     # Height: from lowest to highest vertex along dominant axis
-    # Detect vertical from hip→ankle direction
-    hip_mid = (joints[1] + joints[2]) / 2
-    ankle_mid = (joints[7] + joints[8]) / 2
-    vert_vec = hip_mid - ankle_mid
-    vert_axis = int(np.argmax(np.abs(vert_vec)))
+    # Detect vertical from hip→ankle direction if available
+    vert_axis = 1
+    if joints.shape[0] > 8:
+        hip_mid = (joints[1] + joints[2]) / 2
+        ankle_mid = (joints[7] + joints[8]) / 2
+        vert_vec = hip_mid - ankle_mid
+        vert_axis = int(np.argmax(np.abs(vert_vec)))
 
     measurements["height_cm"] = float((vertices[:, vert_axis].max() - vertices[:, vert_axis].min()) * 100)
     measurements["vertical_axis"] = ["X", "Y", "Z"][vert_axis]
 
-    # Limb lengths from joint positions
     def dist(a, b):
         return float(np.linalg.norm(a - b) * 100)
 
-    measurements["left_femur_cm"] = dist(joints[1], joints[4])
-    measurements["right_femur_cm"] = dist(joints[2], joints[5])
-    measurements["left_tibia_cm"] = dist(joints[4], joints[7])
-    measurements["right_tibia_cm"] = dist(joints[5], joints[8])
-    measurements["left_leg_total_cm"] = measurements["left_femur_cm"] + measurements["left_tibia_cm"]
-    measurements["right_leg_total_cm"] = measurements["right_femur_cm"] + measurements["right_tibia_cm"]
-    measurements["inter_hip_cm"] = dist(joints[1], joints[2])
-    measurements["inter_knee_cm"] = dist(joints[4], joints[5])
-    measurements["inter_ankle_cm"] = dist(joints[7], joints[8])
-
-    # Shoulder width
-    measurements["shoulder_width_cm"] = dist(joints[16], joints[17])
-
-    # Arm lengths
-    measurements["left_upper_arm_cm"] = dist(joints[16], joints[18])
-    measurements["right_upper_arm_cm"] = dist(joints[17], joints[19])
-    measurements["left_forearm_cm"] = dist(joints[18], joints[20])
-    measurements["right_forearm_cm"] = dist(joints[19], joints[21])
+    measurements["hip_width_cm"] = dist(joints[1], joints[2]) if joints.shape[0] > 2 else None
+    measurements["shoulder_width_cm"] = dist(joints[16], joints[17]) if joints.shape[0] > 17 else None
+    measurements["left_arm_length_cm"] = dist(joints[16], joints[18]) if joints.shape[0] > 18 else None
+    measurements["right_arm_length_cm"] = dist(joints[17], joints[19]) if joints.shape[0] > 19 else None
 
     return measurements
 
@@ -318,8 +298,8 @@ def save_smpl_mesh(vertices, faces, output_path):
 
 def run_smpl_fitting(
     point_cloud_path,
-    joints_3d_path,
-    output_dir,
+    initial_joints_path=None,
+    output_dir=None,
     smpl_model_path=None,
     n_iterations=200,
 ):
@@ -327,7 +307,7 @@ def run_smpl_fitting(
 
     Args:
         point_cloud_path: Path to PLY point cloud (person only)
-        joints_3d_path: Path to clinical_measurements_3d.json
+        initial_joints_path: Optional path to JSON with initial joint positions
         output_dir: Where to save outputs
         smpl_model_path: Path to body model directory
         n_iterations: Optimization iterations
@@ -340,28 +320,13 @@ def run_smpl_fitting(
     pcd = o3d.io.read_point_cloud(point_cloud_path)
     pts = np.asarray(pcd.points)
 
-    # Load initial joint positions
+    # Load optional initial joint positions
     initial_joints = None
-    if os.path.exists(joints_3d_path):
-        with open(joints_3d_path) as f:
-            meas = json.load(f)
-        # Get first person's joints from first frame
-        for img_name, persons in meas.items():
-            for pd in persons:
-                if "error" in pd:
-                    continue
-                a = pd["assessment"]
-                initial_joints = {}
-                for sk in ["left_leg", "right_leg"]:
-                    leg = a.get(sk)
-                    if not leg:
-                        continue
-                    s = leg["side"]
-                    initial_joints[f"{s}_hip"] = leg.get("hip_3d")
-                    initial_joints[f"{s}_knee"] = leg.get("knee_3d")
-                    initial_joints[f"{s}_ankle"] = leg.get("ankle_3d")
-                break
-            break
+    if initial_joints_path and os.path.exists(initial_joints_path):
+        with open(initial_joints_path) as f:
+            initial_joints = json.load(f)
+        if isinstance(initial_joints, dict) and "joints" in initial_joints:
+            initial_joints = initial_joints["joints"]
 
     # Fit SMPL
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -382,7 +347,6 @@ def run_smpl_fitting(
     # Save results
     result_json = {
         "joints": result["joints"],
-        "leg_joints": result["leg_joints"],
         "betas": result["betas"],
         "scale": result["scale"],
         "best_loss": result["best_loss"],
@@ -406,15 +370,10 @@ def run_smpl_fitting(
 
     print(f"\n  SMPL Results:")
     bm = result["body_measurements"]
-    print(f"    Height:         {bm['height_cm']:.1f} cm")
-    print(f"    Left femur:     {bm['left_femur_cm']:.1f} cm")
-    print(f"    Left tibia:     {bm['left_tibia_cm']:.1f} cm")
-    print(f"    Left total leg: {bm['left_leg_total_cm']:.1f} cm")
-    print(f"    Right femur:    {bm['right_femur_cm']:.1f} cm")
-    print(f"    Right tibia:    {bm['right_tibia_cm']:.1f} cm")
-    print(f"    Right total leg:{bm['right_leg_total_cm']:.1f} cm")
-    print(f"    Inter-hip:      {bm['inter_hip_cm']:.1f} cm")
-    print(f"    Scale factor:   {result['scale']:.4f}")
+    print(f"    Height:            {bm['height_cm']:.1f} cm")
+    print(f"    Hip width:         {bm['hip_width_cm']:.1f} cm")
+    print(f"    Shoulder width:    {bm['shoulder_width_cm']:.1f} cm")
+    print(f"    Scale factor:      {result['scale']:.4f}")
 
     return result
 
@@ -423,13 +382,14 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Fit SMPL to point cloud")
     parser.add_argument("--point_cloud", required=True)
-    parser.add_argument("--joints_3d", required=True)
+    parser.add_argument("--initial_joints", default=None,
+                        help="Optional JSON file with initial joint positions")
     parser.add_argument("--output_dir", required=True)
     parser.add_argument("--smpl_model_path", default=None)
     parser.add_argument("--iterations", type=int, default=200)
     args = parser.parse_args()
 
     run_smpl_fitting(
-        args.point_cloud, args.joints_3d, args.output_dir,
+        args.point_cloud, args.initial_joints, args.output_dir,
         args.smpl_model_path, args.iterations,
     )

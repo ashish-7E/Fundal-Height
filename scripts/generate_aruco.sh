@@ -16,10 +16,18 @@ OUTPUT="${1:-${PROJECT_DIR}/data/aruco_marker.png}"
 MARKER_ID="${2:-0}"
 SIZE="${3:-200}"
 
-eval "$(conda shell.bash hook)"
-conda activate leg_pipeline
+CONDA_BASE="${CONDA_PREFIX:-$HOME/miniconda3}"
+if [ -d "${CONDA_BASE}/envs" ]; then :;
+elif [ -d "$(dirname "$(dirname "$CONDA_BASE")")/envs" ]; then
+    CONDA_BASE="$(dirname "$(dirname "$CONDA_BASE")")"
+fi
+PYTHON="${CONDA_BASE}/envs/fundal_pipeline/bin/python"
+if [ ! -f "$PYTHON" ]; then
+    echo "ERROR: fundal_pipeline env not found at $PYTHON"
+    exit 1
+fi
 
-python "${PROJECT_DIR}/src/calibration/aruco.py" generate \
+"$PYTHON" "${PROJECT_DIR}/src/calibration/aruco.py" generate \
     --id "$MARKER_ID" \
     --size "$SIZE" \
     --output "$OUTPUT"

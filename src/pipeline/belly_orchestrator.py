@@ -13,13 +13,13 @@ Pipeline stages:
     7. Belly point cloud → mesh → volume → belly button → feet distance
 
 Conda envs used:
-    - leg_pipeline: orchestration, calibration, belly mesh/volume
+    - fundal_pipeline: orchestration, calibration, belly mesh/volume
     - vv_sam3: belly segmentation
     - amb3r or vv_vggt: 3D reconstruction
     - pose_env: 2D pose
 
 Usage:
-    conda activate leg_pipeline
+    conda activate fundal_pipeline
     python src/pipeline/belly_orchestrator.py \
         --image_dir data/input/belly_001 \
         --output_dir data/output/belly_001 \

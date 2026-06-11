@@ -26,7 +26,7 @@ Output: scale_calibration.json with structure:
 }
 
 Usage:
-    conda activate leg_pipeline
+    conda activate fundal_pipeline
     python src/calibration/scale_picker.py \
         --image_dir data/input/patient_001 \
         --output data/input/patient_001/scale_calibration.json \

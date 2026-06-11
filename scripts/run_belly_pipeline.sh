@@ -73,10 +73,10 @@ if [ -d "${CONDA_BASE}/envs" ]; then :;
 elif [ -d "$(dirname "$(dirname "$CONDA_BASE")")/envs" ]; then
     CONDA_BASE="$(dirname "$(dirname "$CONDA_BASE")")"
 fi
-PYTHON="${CONDA_BASE}/envs/leg_pipeline/bin/python"
+PYTHON="${CONDA_BASE}/envs/fundal_pipeline/bin/python"
 
 if [ ! -f "$PYTHON" ]; then
-    echo "ERROR: leg_pipeline env not found at $PYTHON"
+    echo "ERROR: fundal_pipeline env not found at $PYTHON"
     exit 1
 fi
 

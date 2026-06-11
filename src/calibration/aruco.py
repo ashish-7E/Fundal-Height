@@ -4,7 +4,7 @@ ArUco marker detection and metric scale calibration.
 Detects ArUco markers in images and computes a scale factor to convert
 arbitrary-scale 3D reconstructions to metric (real-world) measurements.
 
-This module runs in the 'leg_pipeline' environment (opencv-contrib-python required).
+This module runs in the 'fundal_pipeline' environment (opencv-contrib-python required).
 """
 
 import os

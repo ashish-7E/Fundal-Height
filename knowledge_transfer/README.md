@@ -1,4 +1,4 @@
-# Code Documentation — Leg Deformity & Fundal Height Estimation
+# Code Documentation — Fundal Height Estimation
 
 > **Scope.** This README is the developer-facing reference for the codebase. It documents
 > every module, its functions, its inputs/outputs, the multi-environment architecture, the
@@ -14,9 +14,8 @@
 3. [The multi-environment architecture](#3-the-multi-environment-architecture)
 4. [End-to-end data flow](#4-end-to-end-data-flow)
 5. [Environment setup](#5-environment-setup)
-6. [How to run — Leg pipeline](#6-how-to-run--leg-pipeline)
-7. [How to run — Belly / Fundal pipeline](#7-how-to-run--belly--fundal-pipeline)
-8. [The web front end](#8-the-web-front-end)
+6. [How to run — Belly / Fundal pipeline](#6-how-to-run--belly--fundal-pipeline)
+7. [The web front end](#7-the-web-front-end)
 9. [Module reference: `src/calibration/`](#9-module-reference-srccalibration)
 10. [Module reference: `src/pipeline/`](#10-module-reference-srcpipeline)
 11. [Module reference: `src/measurements/`](#11-module-reference-srcmeasurements)
@@ -36,17 +35,13 @@ Two medical computer-vision pipelines that turn ordinary phone **video** of a pa
 
 | Pipeline | Input | Produces |
 |----------|-------|----------|
-| **Leg Deformity Detection** | Video of a standing patient | Hip-Knee-Ankle (HKA) angle, varus/valgus classification & severity, mechanical-axis deviation, knee/ankle gaps, leg-length discrepancy, lower-leg volumes, a 3D point cloud |
 | **Fundal Height / Belly Estimation** | Video of a pregnant belly (or a test balloon) | Belly bulge volume, belly-button (apex) localization, protrusion height, belly-button-to-feet distance, a 3D mesh — all as a *proxy* for symphysis-fundal height |
 
-Both share the same backbone: **video → frame extraction → person/belly segmentation
-(SAM3) → 3D reconstruction (VGGT or AMB3R) → manual metric scale calibration → 2D pose
-(MMPose) → measurement → debug visualizations**.
+This repo focuses on the fundal-height/belly estimation pipeline.
 
 The project is **research / proof-of-concept** code. It is not a medical device and has no
-clinical validation. The leg pipeline has the most published prior art and is the most
-mature; the fundal-height pipeline is novel research and currently produces a *belly-shape
-proxy*, not a validated SFH measurement.
+clinical validation. The fundal-height pipeline currently produces a *belly-shape proxy*,
+not a validated SFH measurement.
 
 ---
 
@@ -96,14 +91,14 @@ Python interpreter of the correct environment.
 
 | conda env | Python | Purpose | Worker script(s) |
 |-----------|--------|---------|------------------|
-| `leg_pipeline` | 3.10 | Orchestration, calibration, measurements, visualization, front end. **This is the env you run the orchestrators in.** | orchestrators, `measurements/*`, `visualization/*`, calibration tools |
+| `fundal_pipeline` | 3.10 | Orchestration, calibration, measurements, visualization, front end. **This is the env you run the orchestrators in.** | orchestrators, `measurements/*`, `visualization/*`, calibration tools |
 | `vv_sam3` | — | SAM3 segmentation | `run_sam3.py` |
 | `vv_vggt` | — | VGGT reconstruction | `run_vggt.py` |
 | `amb3r` | 3.9 | AMB3R reconstruction (bundles VGGT as a frontend) | `run_amb3r.py` |
 | `pose_env` | 3.9 | MMPose / RTMPose pose estimation | `run_pose.py` |
 | `hmr_env` | 3.10 | HMR2.0 / SMPL body-model fitting (optional, not wired into the main flow) | `run_hmr.py`, `run_hmr2.py` |
 
-**How env switching works** (`orchestrator.py`, `leg_orchestrator.py`, `belly_orchestrator.py`):
+**How env switching works** (`orchestrator.py`, `belly_orchestrator.py`):
 
 1. `get_conda_prefix()` finds the conda base by inspecting `$CONDA_PREFIX` (climbing two
    directories to find an `envs/` folder), then falling back to `~/miniconda3`,
@@ -125,12 +120,11 @@ subprocess's stderr** — to debug, re-run the worker script directly in its own
               ┌──────────────────────┼───────────────────────┐
               │  OPERATOR PRE-STEPS (interactive, browser)    │
               │  1. scale_picker.py   → patient_001_scale.json   (metric calibration)
-              │  2. anterior_picker.py→ patient_001_anterior.json(leg: best front frame)
-              │     OR scale_picker --mode seed → *_seed.json    (belly: SAM3 seed)
+              │  2. scale_picker --mode seed → *_seed.json    (belly: SAM3 seed)
               └──────────────────────┬───────────────────────┘
                                      ▼
    ┌──────────────────────────────────────────────────────────────────────┐
-   │  ORCHESTRATOR  (leg_orchestrator.py | belly_orchestrator.py)          │
+   │  ORCHESTRATOR  (belly_orchestrator.py)                                │
    │                                                                       │
    │  Stage 0  extract_frames.py     video → <name>_frames/frame_NNN.jpg    │
    │  Stage 1  run_sam3.py     [vv_sam3]   → segmentation/segmentation.json │
@@ -138,8 +132,7 @@ subprocess's stderr** — to debug, re-run the worker script directly in its own
    │  Stage 3  run_vggt.py | run_amb3r.py  → reconstruction/point_cloud.npz │
    │  Stage 4  manual_scale.py             → rescale npz to metric meters   │
    │  Stage 5  run_pose.py     [pose_env]  → pose/pose_results.json         │
-   │  Stage 6  measurements/*              → leg_assessment.json |          │
-   │                                         belly/belly_results.json      │
+   │  Stage 6  measurements/*              → belly/belly_results.json        │
    │  Stage 7  debug_viz.py                → debug/                         │
    │                                                                       │
    │  → pipeline_results.json  (per-stage manifest)                        │
@@ -164,7 +157,7 @@ mapping and the orchestrators hard-fail (`sys.exit(1)`) on a frame-count mismatc
 Run the setup scripts once each (they create conda envs and install dependencies):
 
 ```bash
-bash scripts/setup_pipeline.sh   # creates  leg_pipeline  (Py 3.10) — the main env
+bash scripts/setup_pipeline.sh   # creates  fundal_pipeline  (Py 3.10) — the main env
 bash scripts/setup_amb3r.sh      # creates  amb3r         (Py 3.9)  — AMB3R + VGGT
 bash scripts/setup_pose.sh       # creates  pose_env      (Py 3.9)  — MMPose
 bash scripts/setup_hmr.sh        # creates  hmr_env       (Py 3.10) — HMR2.0 (optional)
@@ -201,58 +194,6 @@ A CUDA GPU is required for SAM3, VGGT/AMB3R and pose. ~24 GB VRAM is comfortable
 
 ---
 
-## 6. How to run — Leg pipeline
-
-The leg workflow is **three required steps**. Skipping step 2 silently falls back to the
-less-reliable legacy multi-frame mode.
-
-```bash
-# 1. Scale calibration — click 2 points on a known-size object, enter the cm
-bash scripts/run_scale_picker.sh \
-     data/input/patient_001.mp4 \
-     data/input/patient_001_scale.json
-#    Opens http://127.0.0.1:8090  — zoom, click 2 pixels, enter cm,
-#    "Track to all frames", verify, then Ctrl+C the terminal.
-
-# 2. Anterior-frame picker — click the cleanest front-facing frame
-bash scripts/run_anterior_picker.sh \
-     data/input/patient_001.mp4 \
-     data/input/patient_001_anterior.json
-#    Opens http://127.0.0.1:8091  — frames are auto-ranked best-first if a prior
-#    pose run exists; click one card; writes the JSON.
-
-# 3. Run the leg pipeline (the script reads the picker JSON for you)
-ANTERIOR_PICKER_JSON=data/input/patient_001_anterior.json \
-SCALE_CALIB=data/input/patient_001_scale.json \
-  bash scripts/run_leg_pipeline.sh \
-       data/input/patient_001.mp4 \
-       data/output/patient_001
-```
-
-**Result:** `data/output/patient_001/leg_assessment.json` plus the visual report
-`data/output/patient_001/debug/leg/anterior_assessment.jpg`.
-
-The pipeline prints a banner telling you which mode it ran in:
-
-- `ANTERIOR-FRAME MODE` — primary classification = single-frame 2D HKA (good — this is
-  what a standing radiograph measures).
-- `MULTI-FRAME 3D MODE (LEGACY)` — step 2 was skipped; classification is the aggregate of
-  per-frame 3D measurements (less reliable; mixed/varus/valgus results).
-
-**Useful environment-variable overrides** (read by `run_leg_pipeline.sh`):
-
-| Var | Default | Effect |
-|-----|---------|--------|
-| `SUBJECT` | `standing` | subject preset (only `standing` exists) |
-| `SCALE_CALIB` | — | path to `*_scale.json`; required for cm/volume output |
-| `ANTERIOR_FRAME` / `ANTERIOR_PICKER_JSON` | — | the front frame (name/index, or a JSON to read it from) |
-| `RECON_MODEL` | `vggt` | `vggt` (arbitrary scale) or `amb3r` (metric) |
-| `LOW_MEMORY` | `0` | `1` → per-frame VGGT (less VRAM, worse fusion) |
-| `N_FRAMES` | `30` | frames extracted — **must match the pickers** |
-| `RECON_MAX_FRAMES` | `20` | cap on frames sent to reconstruction |
-| `POSE_MODEL` | `human` | `human` (RTMPose-m) / `vitpose` / `vitpose-l` / `wholebody` |
-
----
 
 ## 7. How to run — Belly / Fundal pipeline
 
@@ -262,7 +203,7 @@ ground-truth target) and the **pregnant** workflow.
 ```bash
 VIDEO=data/input/balloon_001.mp4
 
-# 1. Scale calibration (identical tool to the leg pipeline)
+# 1. Scale calibration (shared calibration tool for the fundal pipeline)
 bash scripts/run_scale_picker.sh "$VIDEO" data/input/balloon_001_scale.json
 
 # 2. Belly seed — one click on the object, propagated to all frames
@@ -307,7 +248,7 @@ SEED_POINTS=data/input/belly_001_seed.json \
 wraps the whole workflow in one browser UI — no terminal needed.
 
 ```bash
-python "front end/app.py" --port 8070      # run inside the leg_pipeline env
+python "front end/app.py" --port 8070      # run inside the fundal_pipeline env
 # → open http://127.0.0.1:8070
 ```
 
@@ -359,9 +300,9 @@ Interactive browser tool for **manual per-image pixel→metric calibration** (Fl
   `GET /api/source_info`, `POST /api/save`, `POST /api/track`, `POST /api/track_seed`.
 - **Output:** see [§15](#15-output-file-formats).
 
-### `anterior_picker.py`
+### `anterior_picker.py` (legacy)
 
-Interactive browser **grid picker** for the single best front-facing leg frame (Flask).
+Interactive browser **grid picker** for the single best front-facing leg frame. This tool is a legacy artifact and is not part of the active fundal pipeline.
 
 - **`_auto_rank_by_hip_sep(image_dir)`** — if a prior `pose_results.json` exists for the
   patient, ranks every frame by its hip-X-separation ratio (via
@@ -409,45 +350,14 @@ ArUco-marker metric calibration — an **alternative** to the manual scale picke
 
 ## 10. Module reference: `src/pipeline/`
 
-This directory holds **three orchestrators** (run in `leg_pipeline`) and **six worker
+This directory holds **three orchestrators** (run in `fundal_pipeline`) and **six worker
 scripts** (each run in its own env via subprocess).
 
-### `leg_orchestrator.py` — the current leg pipeline driver
+### `leg_orchestrator.py` (legacy)
 
-Clean rewrite modeled on the belly orchestrator. Accepts a video **or** an image
-directory; defaults to **VGGT** reconstruction.
-
-**CLI:** `--image_dir` | `--video` (mutually exclusive, required), `--n_frames` (30),
-`--recon_max_frames` (20), `--output_dir` (required), `--scale_calibration`,
-`--seed_points`, `--recon_model` (`vggt`/`amb3r`), `--subject` (`standing`),
-`--sam_prompt`, `--sam_fallback_prompts`, `--sam_confidence` (0.25),
-`--use_seed_points`/`--no_seed_points`, `--pose_model` (`human`), `--low_memory`,
-`--skip_3d`, `--anterior_frame` (filename or integer index).
-
-**Stages** (`run_leg_pipeline()`):
-
-0. **Frame extraction** — video → `<name>_frames/`. Reuses existing frames if a manifest
-   matches `n_frames`; **`sys.exit(1)`** on mismatch.
-1. **SAM3 segmentation** — `run_sam3.py` in `vv_sam3`. **Mandatory** — exits if the env is
-   missing.
-2. **Frame selection** — reads `segmentation.json`, keeps frames where SAM3 found a
-   person, uniformly subsamples down to `recon_max_frames`, **symlinks** them into
-   `recon_frames/`.
-3. **3D reconstruction** — `run_vggt.py` (`vv_vggt`) or `run_amb3r.py` (`amb3r`).
-4. **Manual 3D scale** — `compute_3d_scale_factor` (median) → `apply_3d_scale_to_npz`;
-   sets `metric_calibrated`.
-5. **Pose** — `run_pose.py` in `pose_env`, on the **reconstruction-resolution images**
-   (`amb3r_images/`), so keypoints map 1:1 onto the point map.
-6. **Measurement + classification** — runs an integrity check (the `amb3r_images/` files,
-   the `pose_results` keys, and the recon image order must all be identical sets), then:
-   - **Anterior mode** (preferred, when `--anterior_frame` is set):
-     `measure_anterior_frame_2d` on that one frame → single-frame 2D HKA.
-   - Always also runs `measure_from_pose_and_pointmap` for per-frame 3D keypoints.
-   - If metric-calibrated: `compute_bilateral_lower_leg_volumes` (slab ellipse fit).
-   - Writes `leg_assessment.json` in one of two schemas (anterior vs. multi-frame).
-7. **Debug viz** — `run_leg_debug`.
-
-Writes `pipeline_results.json` (per-stage manifest).
+This module and the associated leg pipeline have been removed from the codebase.
+The knowledge base retains historical notes, but active development and the
+frontend now only support the fundal/belly pipeline via `belly_orchestrator.py`.
 
 ### `belly_orchestrator.py` — the belly / fundal pipeline driver
 
@@ -463,15 +373,12 @@ selection → 2 reconstruction → 3 apply manual 3D scale → 4 pose on recon-r
 (*skipped for `balloon`*) → 5 belly mesh/volume/button/distance (`measurements.belly`) →
 6 debug viz → writes `pipeline_results.json`.
 
-### `orchestrator.py` — legacy leg pipeline driver
+### `orchestrator.py` — legacy (removed)
 
-The **older** leg orchestrator: image-directory input only (no video), defaults to
-**AMB3R**, no explicit frame-selection stage, SAM3 optional. Computes both 2D
-(`clinical_measurements.json`) and 3D (`clinical_measurements_3d.json`) measurements via
-the older `clinical.py` / `clinical_3d.py` engines. Kept for reference; new work should
-use `leg_orchestrator.py`. **CLI:** `--image_dir`, `--output_dir`, `--marker_size_cm`,
-`--scale_calibration`, `--pose_model`, `--recon_model` (`amb3r`), `--max_images` (4),
-`--skip_3d`, `--skip_sam3`, `--no_outlier_removal`, `--conf_threshold` (0.0).
+The older `orchestrator.py` previously provided a legacy entrypoint for the leg
+pipeline. That code is no longer active; use `belly_orchestrator.py` for the
+fundal/belly pipeline. The legacy orchestrator is retained only as a historical
+reference in the docs.
 
 ### Worker scripts
 
@@ -644,27 +551,23 @@ served by `server.py` and embedded by the front end.
 ## 13. Scripts reference
 
 All `run_*.sh` scripts use `set -e`, derive the project root from `$BASH_SOURCE`, and
-locate the `leg_pipeline` env's Python directly (`<conda_base>/envs/leg_pipeline/bin/python`).
+locate the `fundal_pipeline` env's Python directly (`<conda_base>/envs/fundal_pipeline/bin/python`).
 
 | Script | Purpose | Key env vars |
 |--------|---------|--------------|
 | `run_scale_picker.sh` | Launch the scale (or seed) picker | `MODE` (`scale`/`seed`), `N_FRAMES` |
-| `run_anterior_picker.sh` | Launch the anterior-frame picker | `N_FRAMES`, `PORT` |
-| `run_leg_pipeline.sh` | Run `leg_orchestrator.py` | `SCALE_CALIB`, `ANTERIOR_FRAME`/`ANTERIOR_PICKER_JSON`, `RECON_MODEL`, `LOW_MEMORY`, `N_FRAMES`, `RECON_MAX_FRAMES`, `POSE_MODEL`, `SAM_*` |
 | `run_belly_pipeline.sh` | Run `belly_orchestrator.py` | `SUBJECT`, `SCALE_CALIB`, `SEED_POINTS`, `RECON_MODEL`, `LOW_MEMORY`, `N_FRAMES`, `RECON_MAX_FRAMES`, `SAM_*`, `POISSON_DEPTH`, `CONF_PCT_KEEP` |
 | `run_pipeline.sh` | Run the legacy `orchestrator.py` | `SCALE_CALIB`, `SKIP_3D`, `SKIP_SAM3`, `RECON_MODEL`, `POSE_MODEL`, `MAX_IMAGES`, `NO_OUTLIER` |
 | `generate_aruco.sh` | Generate a printable ArUco marker | positional: output, id, size |
-| `setup_pipeline.sh` | Create the `leg_pipeline` env | — |
+| `setup_pipeline.sh` | Create the `fundal_pipeline` env | — |
 | `setup_amb3r.sh` | Create the `amb3r` env + download checkpoint | — |
 | `setup_pose.sh` | Create the `pose_env` env | — |
 | `setup_hmr.sh` | Create the `hmr_env` env | — |
 
-**Verification scripts** (run in `leg_pipeline`, reuse cached outputs — no model re-run):
+**Verification scripts**
 
-- `verify_anterior_classification.py <patient_id> <frame_idx>` — re-runs the anterior-mode
-  measurement + volume stages on cached data and rewrites `leg_assessment.json`.
-- `verify_leg_measurement.py <patient_id>` — re-runs the multi-frame 3D measurement +
-  volume stages, prints a detailed console report, and updates `leg_assessment.json`.
+Legacy leg verification scripts have been removed. The fundal pipeline does not include
+equivalent verification scripts in this distribution.
 
 `commands.txt` in the repo root holds copy-paste recipes for all of the above.
 
@@ -702,8 +605,7 @@ version-sensitive.
 ├── pose/                 pose_results.json, vis/                   (run_pose.py)
 ├── belly/                belly_pointcloud.ply, belly_mesh.ply,
 │                         belly_results.json                        (belly pipeline only)
-├── debug/                leg/ | belly/ | reconstruction/ | ...     (debug_viz.py)
-├── leg_assessment.json   ← main clinical output (leg pipeline)
+├── debug/                belly/ | reconstruction/ | ...     (debug_viz.py)
 └── pipeline_results.json ← per-stage manifest
 ```
 
@@ -826,11 +728,10 @@ back-plane percentile `5th`.
   fail.
 - **VGGT/AMB3R scale is unreliable** even after calibration the absolute scale can be off;
   this is why the measurement code trusts angles/ratios over absolute lengths.
-- **Skipping the anterior-frame step** drops the leg pipeline into the legacy multi-frame
-  3D mode, which gives noticeably less reliable mixed/varus/valgus results. Watch the
-  mode banner printed at the end of the run.
-- **Two leg orchestrators exist.** `leg_orchestrator.py` is current; `orchestrator.py` is
-  legacy (image-dir input, AMB3R default, older measurement engines). Don't confuse them.
+- **The anterior-frame step is not part of the fundal pipeline.** Fundal/belly mode uses
+  the scale picker and optional seed picker instead.
+- **Legacy leg pipeline removed.** `leg_orchestrator.py` and `run_leg_pipeline.sh` are not
+  part of the active workflow.
 - **HMR / SMPL fitting is not wired in.** `run_hmr.py`, `run_hmr2.py` and `smpl_fit.py`
   exist as an enhancement path but are not called by the main orchestrators.
 - **Dead code:** `belly_orchestrator.run_belly_pipeline` accepts a `no_outlier_removal`

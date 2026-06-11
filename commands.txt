@@ -7,45 +7,6 @@
 #   Mode:  ANTERIOR-FRAME MODE — primary classification = …   (good)
 #   Mode:  MULTI-FRAME 3D MODE (LEGACY)                       (skipped step 2)
 
-# 1. Scale calibration  — click 2 points on a known-size object, enter cm
-bash scripts/run_scale_picker.sh \
-     data/input/patient_001.mp4 \
-     data/input/patient_001_scale.json
-
-# 2. Anterior frame picker  — click the cleanest front-facing frame
-#    → opens http://127.0.0.1:8091/, writes data/input/patient_001_anterior.json
-bash scripts/run_anterior_picker.sh \
-     data/input/patient_001.mp4 \
-     data/input/patient_001_anterior.json
-
-# Quick sanity check (no jq needed):
-python -c "import json; print('Chosen frame:', json.load(open('data/input/patient_001_anterior.json'))['anterior_frame'])"
-
-# 3. Run the leg pipeline  — two equivalent ways to pass the chosen frame:
-#
-# (a) Easiest — let the script read the picker JSON for you (no jq required):
-ANTERIOR_PICKER_JSON=data/input/patient_001_anterior.json \
-SCALE_CALIB=data/input/patient_001_scale.json \
-  bash scripts/run_leg_pipeline.sh \
-       data/input/patient_001.mp4 \
-       data/output/patient_001
-
-# (b) Or pass the filename directly (look it up first):
-ANTERIOR_FRAME=$(python -c "import json; print(json.load(open('data/input/patient_001_anterior.json'))['anterior_frame'])") \
-SCALE_CALIB=data/input/patient_001_scale.json \
-  bash scripts/run_leg_pipeline.sh \
-       data/input/patient_001.mp4 \
-       data/output/patient_001
-
-# (c) Or simply hard-code it (after step 2 has told you the filename):
-# ANTERIOR_FRAME=frame_009.jpg \
-# SCALE_CALIB=data/input/patient_001_scale.json \
-#   bash scripts/run_leg_pipeline.sh \
-#        data/input/patient_001.mp4 \
-#        data/output/patient_001
-
-# View the report:  data/output/patient_001/debug/leg/anterior_assessment.jpg
-
 # ─── BALLOON TEST WORKFLOW ───────────────────────────────────────────
 
 VIDEO=data/input/balloon_001.mp4
@@ -128,10 +89,6 @@ N_FRAMES=15 RECON_MAX_FRAMES=10 \
   SUBJECT=balloon SCALE_CALIB=... SEED_POINTS=... \
   bash scripts/run_belly_pipeline.sh "$VIDEO" "$OUT"
 
-# Use AMB3R instead of VGGT
-RECON_MODEL=amb3r SUBJECT=balloon SCALE_CALIB=... SEED_POINTS=... \
-  bash scripts/run_belly_pipeline.sh "$VIDEO" "$OUT"
-
 # Force per-frame VGGT (only if batched OOMs — gives misaligned clouds)
 LOW_MEMORY=1 SUBJECT=balloon SCALE_CALIB=... SEED_POINTS=... \
   bash scripts/run_belly_pipeline.sh "$VIDEO" "$OUT"
@@ -145,7 +102,7 @@ SAM_PROMPT=stomach SAM_FALLBACK="abdomen,torso,person" \
 # ─── RE-RUN ONLY DEBUG VIZ (no need to re-run whole pipeline) ────────
 
 CONDA_BASE=$(conda info --base)
-$CONDA_BASE/envs/leg_pipeline/bin/python src/visualization/debug_viz.py \
+$CONDA_BASE/envs/fundal_pipeline/bin/python src/visualization/debug_viz.py \
     --output_dir data/output/balloon_001 \
     --image_dir data/input/balloon_001_frames \
     --mode belly

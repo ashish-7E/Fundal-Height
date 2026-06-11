@@ -18,7 +18,7 @@ import numpy as np
 
 
 def transform_point_to_recon_space(point_xy, transform):
-    """Apply the same VGGT/AMB3R preprocessing transform to a single point.
+    """Apply the same VGGT preprocessing transform to a single point.
 
     For pad mode (default VGGT belly):
         scaled_xy = original_xy * scale
@@ -73,25 +73,25 @@ def load_manual_scale_full(path):
         return json.load(f)
 
 
-def compute_3d_scale_factor(amb3r_npz_path, scale_calib_path,
+def compute_3d_scale_factor(recon_npz_path, scale_calib_path,
                              image_names_in_order=None,
                              recon_meta_path=None):
-    """Compute a global 3D scale factor by using clicked points to find the
-    true distance and comparing against the AMB3R/VGGT 3D distance.
+    """Compute a global 3D scale factor using clicked points and the
+    reconstruction's per-frame 3D point map.
 
     For each image with calibration:
-      1. Apply VGGT/AMB3R's preprocessing transform (scale + pad/crop) to
-         click pixel coordinates so they land on the right point-map pixel.
+      1. Apply VGGT's preprocessing transform (scale + pad/crop) to click
+         pixel coordinates so they land on the right point-map pixel.
       2. Look up the 3D positions of p1 and p2 in the per-frame point map.
       3. Compute 3D Euclidean distance.
-      4. Compute scale = real_distance_meters / 3D_distance_in_amb3r_units.
+      4. Compute scale = real_distance_meters / 3D_distance_in_recon_units.
     Median across all calibrated images for robustness.
 
     Args:
-        amb3r_npz_path: Path to point_cloud.npz from AMB3R/VGGT.
+        recon_npz_path: Path to point_cloud.npz from VGGT or other reconstruction.
         scale_calib_path: Path to scale_calibration.json.
         image_names_in_order: List of input image basenames in the EXACT order
-            VGGT/AMB3R processed them. If recon_meta_path is supplied this is
+            VGGT processed them. If recon_meta_path is supplied this is
             ignored (overridden by recon_meta.image_files_in_order).
         recon_meta_path: Path to reconstruction_meta.json. PREFERRED — provides
             the canonical frame ordering AND per-frame preprocess transforms,
@@ -100,10 +100,10 @@ def compute_3d_scale_factor(amb3r_npz_path, scale_calib_path,
     Returns:
         Dict with scale_factor (median), mean, std, per-frame details.
     """
-    if not os.path.exists(amb3r_npz_path) or not os.path.exists(scale_calib_path):
+    if not os.path.exists(recon_npz_path) or not os.path.exists(scale_calib_path):
         return None
 
-    npz = np.load(amb3r_npz_path, allow_pickle=True)
+    npz = np.load(recon_npz_path, allow_pickle=True)
     pts_per_frame = npz["points_per_frame"]  # (T, H, W, 3)
     T, H_amb, W_amb, _ = pts_per_frame.shape
 
@@ -154,9 +154,9 @@ def compute_3d_scale_factor(amb3r_npz_path, scale_calib_path,
             try:
                 from PIL import Image as PILImage
                 possible_dirs = [
-                    os.path.dirname(amb3r_npz_path).replace("/reconstruction", "/../input"),
-                    os.path.dirname(amb3r_npz_path).replace("reconstruction", "input"),
-                    os.path.join(os.path.dirname(amb3r_npz_path), "..", "recon_frames"),
+                    os.path.dirname(recon_npz_path).replace("/reconstruction", "/../input"),
+                    os.path.dirname(recon_npz_path).replace("reconstruction", "input"),
+                    os.path.join(os.path.dirname(recon_npz_path), "..", "recon_frames"),
                 ]
                 orig_path = None
                 for d in possible_dirs:
@@ -212,8 +212,8 @@ def compute_3d_scale_factor(amb3r_npz_path, scale_calib_path,
             })
             continue
 
-        # AMB3R outputs in meters; real_distance is cm; we want cm-units output
-        # so factor = real_cm / d3_m / 100 * 100 = real_cm / (d3 * 100)
+        # Reconstruction outputs in meters; real_distance is cm; we want
+        # cm-units output so factor = real_cm / d3_m / 100 * 100 = real_cm / (d3 * 100)
         # But to keep units consistent: multiply 3D coords (in meters) by a factor
         # to get meters-true-scale, OR convert to cm and apply factor.
         # We'll output a factor that scales meters → meters-true-scale:
@@ -228,9 +228,9 @@ def compute_3d_scale_factor(amb3r_npz_path, scale_calib_path,
             "image": img_name,
             "p1_orig": p1_orig,
             "p2_orig": p2_orig,
-            "p1_amb3r": list(p1_amb),
-            "p2_amb3r": list(p2_amb),
-            "amb3r_3d_distance_m": round(d3, 6),
+            "p1_recon": list(p1_amb),
+            "p2_recon": list(p2_amb),
+            "recon_3d_distance_m": round(d3, 6),
             "real_distance_cm": real_distance_cm,
             "scale_factor_to_apply": round(factor, 6),
         })
@@ -259,7 +259,7 @@ def compute_3d_scale_factor(amb3r_npz_path, scale_calib_path,
             if "scale_factor_to_apply" in d:
                 print(f"    frame {d['frame']} ({d['image']}): "
                       f"factor={d['scale_factor_to_apply']:.4f}, "
-                      f"3D_dist={d['amb3r_3d_distance_m']*1000:.2f}mm")
+                      f"3D_dist={d['recon_3d_distance_m']*1000:.2f}mm")
             elif "error" in d:
                 print(f"    frame {d['frame']} ({d['image']}): {d['error']}")
 
@@ -278,7 +278,7 @@ def apply_3d_scale_to_npz(npz_path, scale_factor, output_path=None):
     """Apply a scale factor to all 3D points in a point_cloud.npz file.
 
     Args:
-        npz_path: Path to input .npz from AMB3R/VGGT.
+        npz_path: Path to input .npz from VGGT or other reconstruction.
         scale_factor: Multiplier to apply to all 3D coordinates.
         output_path: If provided, save scaled .npz to this path.
             If None, overwrites the input.
@@ -315,11 +315,11 @@ def apply_3d_scale_to_npz(npz_path, scale_factor, output_path=None):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Apply manual scale to 3D reconstruction")
-    parser.add_argument("--npz", required=True, help="point_cloud.npz from AMB3R/VGGT")
+    parser.add_argument("--npz", required=True, help="point_cloud.npz from VGGT or other reconstruction")
     parser.add_argument("--scale_calibration", required=True,
                         help="scale_calibration.json from scale_picker.py")
     parser.add_argument("--image_order", required=True,
-                        help="Comma-separated list of image filenames in AMB3R frame order")
+                        help="Comma-separated list of image filenames in reconstruction frame order")
     parser.add_argument("--output", help="Output path (default: overwrite input)")
     args = parser.parse_args()
 

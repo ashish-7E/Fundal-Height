@@ -12,7 +12,7 @@
 # Then feed the result into the leg pipeline:
 #   ANTERIOR_FRAME=$(jq -r .anterior_frame  data/input/patient_005_anterior.json) \
 #     SCALE_CALIB=data/input/patient_005_scale.json \
-#     bash scripts/run_leg_pipeline.sh \
+#     bash scripts/run_belly_pipeline.sh \
 #         data/input/patient_005.mp4 \
 #         data/output/patient_005
 #
@@ -34,10 +34,10 @@ if [ -d "${CONDA_BASE}/envs" ]; then :;
 elif [ -d "$(dirname "$(dirname "$CONDA_BASE")")/envs" ]; then
     CONDA_BASE="$(dirname "$(dirname "$CONDA_BASE")")"
 fi
-PYTHON="${CONDA_BASE}/envs/leg_pipeline/bin/python"
+PYTHON="${CONDA_BASE}/envs/fundal_pipeline/bin/python"
 
 if [ ! -f "$PYTHON" ]; then
-    echo "ERROR: leg_pipeline env not found at $PYTHON"; exit 1
+    echo "ERROR: fundal_pipeline env not found at $PYTHON"; exit 1
 fi
 
 CMD="$PYTHON ${PROJECT_DIR}/src/calibration/anterior_picker.py --output $OUTPUT --port ${PORT:-8091}"

@@ -7,7 +7,7 @@ Applies the noise mitigation stack described in the pipeline design:
 3. Optional surface reconstruction (Screened Poisson)
 4. Normal estimation
 
-Runs in the 'leg_pipeline' environment (open3d required).
+Runs in the 'fundal_pipeline' environment (open3d required).
 """
 
 import os

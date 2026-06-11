@@ -13,14 +13,12 @@ TASK: Help me clean and publish this codebase to GitHub.
 CONTEXT
 =======
 
-This repo holds two medical computer-vision pipelines that share a backbone of
-video -> SAM3 segmentation -> VGGT/AMB3R 3D reconstruction -> manual metric
-scale calibration -> MMPose 2D pose -> clinical measurement -> debug viz:
+This repo holds a medical computer-vision fundal-height / belly estimation
+pipeline that shares a backbone of video -> SAM3 segmentation -> VGGT/AMB3R 3D
+reconstruction -> manual metric scale calibration -> MMPose 2D pose -> clinical
+measurement -> debug viz.
 
-  1) Leg deformity detection (HKA angle, varus/valgus classification,
-     mechanical-axis deviation, knee/ankle gaps, leg-length discrepancy,
-     lower-leg volumes) — driven by src/pipeline/leg_orchestrator.py.
-  2) Fundal-height / belly estimation (belly bulge volume, belly-button apex,
+  1) Fundal-height / belly estimation (belly bulge volume, belly-button apex,
      protrusion height, belly-to-feet distance) — driven by
      src/pipeline/belly_orchestrator.py. Currently produces a belly-shape
      PROXY, not a validated SFH measurement (the regression model needs
@@ -28,7 +26,7 @@ scale calibration -> MMPose 2D pose -> clinical measurement -> debug viz:
 
 The architecture is multi-environment: each heavy model lives in its own conda
 env and the orchestrators shell out to worker scripts. The envs are
-`leg_pipeline` (main / orchestration), `vv_sam3`, `vv_vggt`, `amb3r`,
+`fundal_pipeline` (main / orchestration), `vv_sam3`, `vv_vggt`, `amb3r`,
 `pose_env`, and the optional `hmr_env`.
 
 A previous chat produced a comprehensive knowledge-transfer pack in this same
@@ -185,7 +183,7 @@ START BY:
 
 **How to use this:**
 
-1. Copy the codebase to a new folder, e.g. `~/leg_pipeline_public/`.
+1. Copy the codebase to a new folder, e.g. `~/fundal_pipeline_public/`.
 2. Start a fresh Claude Code session in that new folder (or anywhere — the new chat will `cd` based on the prompt).
 3. Paste everything inside the ``` block above as your first message.
 4. The new chat will walk you through the decisions (vendored repos, license, GitHub repo) and then do the cleanup + push, confirming before each destructive step.
