@@ -11,6 +11,8 @@ from collections import deque
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
+import shutil
+from werkzeug.utils import secure_filename
 
 from flask import Flask, abort, jsonify, redirect, render_template_string, request, send_file, url_for
 
@@ -1277,9 +1279,25 @@ def _summary_cards(job):
     data = _read_json(output_dir / "belly" / "belly_results.json") or {}
     volume = ((data.get("volume") or {}).get("bulge_volume_cm3"))
     dist = ((data.get("distances") or {}).get("distance_belly_to_midfeet_cm"))
+
+    fundal_height = None
+    fundal_label = "Fundal Height"
+    fh = data.get("fundal_height") or {}
+    if isinstance(fh.get("fundal_height_cm"), (int, float)):
+        fundal_height = f"{fh['fundal_height_cm']:.1f} cm"
+        if fh.get("fallback_used"):
+            fundal_height += " (fallback)"
+    else:
+        fhg = data.get("fundal_height_geodesic") or {}
+        if isinstance(fhg.get("fundal_height_geodesic_cm"), (int, float)):
+            fundal_height = f"{fhg['fundal_height_geodesic_cm']:.1f} cm (geodesic)"
+        elif isinstance(fhg.get("fundal_height_euclidean_cm"), (int, float)):
+            fundal_height = f"{fhg['fundal_height_euclidean_cm']:.1f} cm (straight-line)"
+
     cards.extend([
       {"label": "Bulge Volume", "value": f"{volume:.1f} cm³" if isinstance(volume, (int, float)) else "n/a"},
       {"label": "Belly To Midfeet", "value": f"{dist:.1f} cm" if isinstance(dist, (int, float)) else "n/a"},
+      {"label": "Fundal Height", "value": fundal_height or "n/a"},
     ])
     return cards
 
@@ -1317,11 +1335,36 @@ def _resolve_existing_path(path_raw: str, fallback_raw: str = ""):
     return None, searched
 
 
+def _get_conda_prefix():
+    conda_prefix = os.environ.get("CONDA_PREFIX", "")
+    if conda_prefix:
+        base_candidate = Path(conda_prefix).parent.parent
+        if (base_candidate / "envs").is_dir():
+            return base_candidate
+        if (Path(conda_prefix) / "envs").is_dir():
+            return Path(conda_prefix)
+    for candidate in [Path.home() / "miniconda3", Path.home() / "anaconda3", Path.home() / "miniforge3", Path("/opt/conda")]:
+        if (candidate / "envs").is_dir():
+            return candidate
+    return None
+
+
+def _conda_env_python(env_name: str):
+    prefix = _get_conda_prefix()
+    if prefix is None:
+        return None
+    path = prefix / "envs" / env_name / "bin" / "python"
+    return str(path) if path.exists() else None
+
+
 def _build_pipeline_command(payload):
     pipeline_kind = payload["pipeline_kind"]
     input_path = (PROJECT_DIR / payload["input_path"]).resolve() if not Path(payload["input_path"]).is_absolute() else Path(payload["input_path"]).resolve()
     output_dir = (PROJECT_DIR / payload["output_dir"]).resolve() if not Path(payload["output_dir"]).is_absolute() else Path(payload["output_dir"]).resolve()
-    cmd = [sys.executable]
+    python_exe = _conda_env_python("fundal_pipeline") or sys.executable
+    cmd = [python_exe]
+    if python_exe != sys.executable:
+        print(f"Using fundal_pipeline Python: {python_exe}")
     # Only the fundal/belly pipeline is supported; always use belly_orchestrator
     cmd.append(str(SRC_DIR / "pipeline" / "belly_orchestrator.py"))
     cmd.extend(_safe_input_flag(input_path))
@@ -1602,7 +1645,7 @@ def job_status(job_id: str):
         "return_code": job["return_code"],
         "logs": list(job["logs"]),
         "summary_cards": _summary_cards(job),
-        "outputs": _output_buttons(job_id, job) if job["status"] == "completed" else [],
+        "outputs": _output_buttons(job_id, job) if job["status"] in {"completed", "failed"} else [],
     }
     return jsonify(payload)
 
@@ -1753,6 +1796,30 @@ def viewer_pipeline_results(job_id: str):
     output_dir = Path(job["output_dir"])
     data = _read_json(output_dir / "pipeline_results.json")
     return jsonify(data or {"error": "No pipeline results found"})
+
+
+@app.post("/api/upload")
+def upload_video():
+    if "file" not in request.files:
+        return jsonify({"error": "No file provided"}), 400
+
+    file = request.files["file"]
+
+    if file.filename == "":
+        return jsonify({"error": "Empty filename"}), 400
+
+    filename = secure_filename(file.filename)
+
+    input_dir = PROJECT_DIR / "data" / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
+
+    save_path = input_dir / filename
+    file.save(save_path)
+
+    return jsonify({
+        "ok": True,
+        "input_path": f"data/input/{filename}"
+    })
 
 
 def main():

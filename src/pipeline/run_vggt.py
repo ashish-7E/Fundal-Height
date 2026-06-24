@@ -262,7 +262,13 @@ def run_reconstruction(image_dir, output_dir, max_images=4, conf_threshold=0.0,
     conf_filtered = conf_flat[mask]
 
     # Save PLY
-    import open3d as o3d
+    try:
+        import open3d as o3d
+    except ModuleNotFoundError as exc:
+        raise ModuleNotFoundError(
+            "The 'open3d' package is required for VGGT reconstruction but is not installed in the vv_vggt environment. "
+            "Install it with `conda activate vv_vggt && pip install open3d==0.19.0`, or update all_requirements/vv_vggt/environment.yml and recreate the environment."
+        ) from exc
 
     pcd = o3d.geometry.PointCloud()
     pcd.points = o3d.utility.Vector3dVector(pts_filtered)

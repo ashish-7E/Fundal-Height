@@ -111,6 +111,7 @@ dependencies:
       - tqdm==4.67.3
       - traitlets==5.14.3
       - trimesh==4.11.4
+      - potpourri3d==1.4.0
       - typing-extensions==4.15.0
       - tzdata==2025.3
       - urllib3==2.6.3

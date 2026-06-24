@@ -6,6 +6,28 @@ landmarks, skeleton, measurements, and scale correctness.
 
 This module covers the BELLY pipeline.
 
+Visualization Functions:
+========================
+
+**MMPose Keypoint Detection:**
+  - viz_mmpose_keypoints(): Visualize pose keypoints on a single image with confidence filtering,
+    skeleton connections, and highlighted measurement points (similar to the reference belly image).
+  
+  - viz_mmpose_multiple_frames(): Batch process multiple images with MMPose predictions from a JSON file.
+  
+  - viz_mmpose_belly_measurements(): Specialized visualization for belly measurements showing
+    center point and lateral flank measurements with pixel-to-cm conversion and distance labels.
+
+**Other Stages:**
+  - ArUco marker detection
+  - Manual scale calibration  
+  - SAM3 segmentation overlay
+  - 3D point cloud rendering (multiple views)
+  - Belly mesh with back plane
+  - Belly button localization
+  - Gradient flow convergence
+  - And more...
+
 """
 
 import os
@@ -69,6 +91,315 @@ def _create_line_mesh(p1, p2, color, radius=0.003):
         R = np.eye(3)+np.sin(a)*K+(1-np.cos(a))*(K@K)
     cyl.rotate(R, center=[0,0,0]); cyl.translate((p1+p2)/2)
     return cyl
+
+
+# ─── Stage: MMPose keypoint detection ──────────────────────────────
+
+def viz_mmpose_keypoints(image_path, keypoints_data, output_dir, prefix="mmpose_keypoints",
+                          confidence_threshold=0.5, show_skeleton=True,
+                          measurement_points=None, measurement_colors=None):
+    """
+    Visualize MMPose-detected keypoints on an image, similar to the belly measurement example.
+    
+    Args:
+        image_path: Path to the input image file.
+        keypoints_data: Dict with 'keypoints' and optionally 'skeleton' and 'scores'.
+                       Format: {'keypoints': [(x,y), ...], 'scores': [conf, ...], 
+                               'skeleton': [('joint1', 'joint2'), ...], 'joint_names': [...]}
+        output_dir: Directory to save the visualization.
+        prefix: Prefix for the output filename.
+        confidence_threshold: Only draw keypoints with confidence >= this value.
+        show_skeleton: Whether to draw skeleton lines connecting joints.
+        measurement_points: List of specific joint indices or names to highlight as measurements.
+        measurement_colors: List of colors for measurement points (BGR format).
+    
+    Returns:
+        Path to the saved visualization, or None if failed.
+    """
+    if not os.path.exists(image_path):
+        return None
+    os.makedirs(output_dir, exist_ok=True)
+    
+    img = cv2.imread(image_path)
+    if img is None:
+        return None
+    
+    keypoints = keypoints_data.get("keypoints", [])
+    scores = keypoints_data.get("scores", [1.0] * len(keypoints))
+    skeleton = keypoints_data.get("skeleton", [])
+    joint_names = keypoints_data.get("joint_names", [f"J{i}" for i in range(len(keypoints))])
+    
+    if not keypoints:
+        return None
+    
+    # Default measurement points: first (green), middle (red), last (green) if not specified
+    if measurement_points is None:
+        measurement_points = [0, len(keypoints)//2, len(keypoints)-1]
+    if measurement_colors is None:
+        measurement_colors = [(0, 255, 0), (0, 0, 255), (0, 255, 0)]  # BGR: green, red, green
+    
+    # Draw skeleton connections first (so they appear behind points)
+    if show_skeleton and skeleton:
+        for joint_idx_1, joint_idx_2 in skeleton:
+            if isinstance(joint_idx_1, str):
+                try:
+                    joint_idx_1 = joint_names.index(joint_idx_1)
+                except ValueError:
+                    continue
+            if isinstance(joint_idx_2, str):
+                try:
+                    joint_idx_2 = joint_names.index(joint_idx_2)
+                except ValueError:
+                    continue
+            
+            if (joint_idx_1 < len(keypoints) and joint_idx_2 < len(keypoints) and
+                scores[joint_idx_1] >= confidence_threshold and 
+                scores[joint_idx_2] >= confidence_threshold):
+                pt1 = (int(keypoints[joint_idx_1][0]), int(keypoints[joint_idx_1][1]))
+                pt2 = (int(keypoints[joint_idx_2][0]), int(keypoints[joint_idx_2][1]))
+                cv2.line(img, pt1, pt2, (200, 200, 100), 2, cv2.LINE_AA)
+    
+    # Draw all keypoints (non-measurement)
+    for i, (kpt, score) in enumerate(zip(keypoints, scores)):
+        if score < confidence_threshold or i in measurement_points:
+            continue
+        x, y = int(kpt[0]), int(kpt[1])
+        cv2.circle(img, (x, y), 4, (100, 150, 255), -1)  # Light orange
+        cv2.circle(img, (x, y), 4, (150, 150, 150), 1)   # Gray outline
+        if joint_names and i < len(joint_names):
+            cv2.putText(img, joint_names[i], (x + 5, y - 5),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
+    
+    # Draw measurement points with larger circles and prominent colors
+    for point_idx, color in zip(measurement_points, measurement_colors):
+        if point_idx >= len(keypoints) or scores[point_idx] < confidence_threshold:
+            continue
+        x, y = int(keypoints[point_idx][0]), int(keypoints[point_idx][1])
+        cv2.circle(img, (x, y), 8, color, -1)        # Filled circle
+        cv2.circle(img, (x, y), 8, (255, 255, 255), 2)  # White outline
+        if joint_names and point_idx < len(joint_names):
+            label = joint_names[point_idx]
+            cv2.putText(img, label, (x + 12, y - 8),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+    
+    # Add header with detection info
+    n_detected = sum(1 for s in scores if s >= confidence_threshold)
+    avg_conf = np.mean([s for s in scores if s >= confidence_threshold]) if n_detected > 0 else 0
+    header = f"MMPose: {n_detected}/{len(keypoints)} joints detected  avg_conf={avg_conf:.2f}"
+    h, w = img.shape[:2]
+    cv2.rectangle(img, (0, 0), (w, 40), (0, 0, 0), -1)
+    cv2.putText(img, header, (10, 25),
+               cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+    
+    out_path = os.path.join(output_dir, f"{prefix}_{os.path.basename(image_path)}")
+    cv2.imwrite(out_path, img)
+    print(f"  MMPose visualization: {out_path}")
+    return out_path
+
+
+def viz_mmpose_multiple_frames(image_dir, predictions_json_path, output_dir,
+                                prefix="mmpose", confidence_threshold=0.5,
+                                measurement_point_names=None):
+    """
+    Batch visualize MMPose predictions across multiple frames.
+    
+    Args:
+        image_dir: Directory containing input images.
+        predictions_json_path: Path to JSON file with frame-wise predictions.
+                              Format: {filename: {keypoints, scores, skeleton, joint_names}}
+        output_dir: Output directory for visualizations.
+        prefix: Prefix for output filenames.
+        confidence_threshold: Minimum confidence to draw keypoints.
+        measurement_point_names: List of joint names to highlight as measurement points.
+    
+    Returns:
+        List of paths to saved visualizations.
+    """
+    if not os.path.exists(predictions_json_path):
+        return None
+    
+    with open(predictions_json_path) as f:
+        predictions = json.load(f)
+    
+    if not predictions:
+        return None
+    
+    os.makedirs(output_dir, exist_ok=True)
+    saved = []
+    
+    for img_name, pred_data in predictions.items():
+        img_path = os.path.join(image_dir, img_name)
+        if not os.path.exists(img_path):
+            continue
+        
+        # Identify measurement points by name
+        measurement_points = []
+        measurement_colors = []
+        joint_names = pred_data.get("joint_names", [])
+        
+        if measurement_point_names:
+            for name in measurement_point_names:
+                if name in joint_names:
+                    idx = joint_names.index(name)
+                    measurement_points.append(idx)
+                    # Color scheme: first=green, middle=red, rest=green
+                    if len(measurement_points) == 2:
+                        measurement_colors.append((0, 0, 255))  # Red for middle point
+                    else:
+                        measurement_colors.append((0, 255, 0))  # Green for others
+        
+        out = viz_mmpose_keypoints(
+            img_path, pred_data, output_dir,
+            prefix=f"{prefix}_{os.path.splitext(img_name)[0]}",
+            confidence_threshold=confidence_threshold,
+            show_skeleton=True,
+            measurement_points=measurement_points if measurement_points else None,
+            measurement_colors=measurement_colors if measurement_colors else None
+        )
+        if out:
+            saved.append(out)
+    
+    return saved if saved else None
+
+
+def viz_mmpose_belly_measurements(image_path, keypoints_data, scale_cm_per_pixel,
+                                   output_dir, prefix="mmpose_measurements"):
+    """
+    Specialized visualization for belly measurements using MMPose keypoints.
+    Shows measurement points with real-world distances calculated from pixel distances.
+    
+    Similar to the reference image: displays belly with measurement markers and distances.
+    
+    Args:
+        image_path: Path to the belly image.
+        keypoints_data: MMPose keypoint detection result.
+                       Must include specific keypoints for belly measurement:
+                       - 'belly_center' or similar for the central protrusion point
+                       - 'left_flank' and 'right_flank' for lateral measurement points
+        scale_cm_per_pixel: Calibration scale to convert pixel distances to cm.
+        output_dir: Output directory for visualization.
+        prefix: Prefix for output filename.
+    
+    Returns:
+        Path to saved visualization, or None if failed.
+    """
+    if not os.path.exists(image_path):
+        return None
+    os.makedirs(output_dir, exist_ok=True)
+    
+    img = cv2.imread(image_path)
+    if img is None:
+        return None
+    
+    keypoints = keypoints_data.get("keypoints", [])
+    scores = keypoints_data.get("scores", [])
+    joint_names = keypoints_data.get("joint_names", [])
+    
+    if not keypoints:
+        return None
+    
+    # Map joint names to indices
+    joint_map = {name: i for i, name in enumerate(joint_names)} if joint_names else {}
+    
+    # Identify key belly measurement points
+    center_idx = None
+    left_idx = None
+    right_idx = None
+    
+    # Try various naming conventions
+    for variant in [['belly_center', 'center', 'navel', 'belly_button'],
+                    ['left_flank', 'left_side', 'left'],
+                    ['right_flank', 'right_side', 'right']]:
+        for name in variant:
+            if name in joint_map:
+                if 'left' in name:
+                    left_idx = joint_map[name]
+                elif 'right' in name:
+                    right_idx = joint_map[name]
+                else:
+                    center_idx = joint_map[name]
+                break
+    
+    # If we didn't find specific names, use first/middle/last as fallback
+    if center_idx is None and len(keypoints) > 0:
+        center_idx = len(keypoints) // 2
+    if left_idx is None and len(keypoints) > 1:
+        left_idx = 0
+    if right_idx is None and len(keypoints) > 2:
+        right_idx = len(keypoints) - 1
+    
+    h, w = img.shape[:2]
+    
+    # Draw skeleton/belly contour if available
+    skeleton = keypoints_data.get("skeleton", [])
+    if skeleton:
+        for j1, j2 in skeleton:
+            if (j1 < len(keypoints) and j2 < len(keypoints) and
+                scores[j1] > 0.5 and scores[j2] > 0.5):
+                pt1 = (int(keypoints[j1][0]), int(keypoints[j1][1]))
+                pt2 = (int(keypoints[j2][0]), int(keypoints[j2][1]))
+                cv2.line(img, pt1, pt2, (150, 150, 150), 2, cv2.LINE_AA)
+    
+    measurements_text = []
+    
+    # Draw measurement points and calculate distances
+    if center_idx is not None and scores[center_idx] > 0.5:
+        cx, cy = int(keypoints[center_idx][0]), int(keypoints[center_idx][1])
+        cv2.circle(img, (cx, cy), 10, (0, 0, 255), -1)        # Red center
+        cv2.circle(img, (cx, cy), 10, (255, 255, 255), 2)
+        cv2.putText(img, "Center", (cx + 12, cy - 5),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
+    
+    if left_idx is not None and scores[left_idx] > 0.5:
+        lx, ly = int(keypoints[left_idx][0]), int(keypoints[left_idx][1])
+        cv2.circle(img, (lx, ly), 8, (0, 255, 0), -1)         # Green left
+        cv2.circle(img, (lx, ly), 8, (255, 255, 255), 2)
+        cv2.putText(img, "Left", (lx - 35, ly - 12),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+    
+    if right_idx is not None and scores[right_idx] > 0.5:
+        rx, ry = int(keypoints[right_idx][0]), int(keypoints[right_idx][1])
+        cv2.circle(img, (rx, ry), 8, (0, 255, 0), -1)         # Green right
+        cv2.circle(img, (rx, ry), 8, (255, 255, 255), 2)
+        cv2.putText(img, "Right", (rx + 12, ry - 12),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+    
+    # Draw measurement lines and calculate distances
+    if center_idx is not None and left_idx is not None and scores[center_idx] > 0.5 and scores[left_idx] > 0.5:
+        cx, cy = int(keypoints[center_idx][0]), int(keypoints[center_idx][1])
+        lx, ly = int(keypoints[left_idx][0]), int(keypoints[left_idx][1])
+        cv2.line(img, (lx, ly), (cx, cy), (0, 255, 200), 2, cv2.LINE_AA)
+        
+        pixel_dist_left = np.sqrt((cx - lx)**2 + (cy - ly)**2)
+        cm_dist_left = pixel_dist_left * scale_cm_per_pixel
+        mid_x, mid_y = (lx + cx) // 2, (ly + cy) // 2
+        measurements_text.append(f"Left: {cm_dist_left:.1f}cm ({pixel_dist_left:.0f}px)")
+        cv2.putText(img, f"{cm_dist_left:.1f}cm", (mid_x - 30, mid_y + 15),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 200), 2)
+    
+    if center_idx is not None and right_idx is not None and scores[center_idx] > 0.5 and scores[right_idx] > 0.5:
+        cx, cy = int(keypoints[center_idx][0]), int(keypoints[center_idx][1])
+        rx, ry = int(keypoints[right_idx][0]), int(keypoints[right_idx][1])
+        cv2.line(img, (cx, cy), (rx, ry), (0, 255, 200), 2, cv2.LINE_AA)
+        
+        pixel_dist_right = np.sqrt((rx - cx)**2 + (ry - cy)**2)
+        cm_dist_right = pixel_dist_right * scale_cm_per_pixel
+        mid_x, mid_y = (cx + rx) // 2, (cy + ry) // 2
+        measurements_text.append(f"Right: {cm_dist_right:.1f}cm ({pixel_dist_right:.0f}px)")
+    
+    # Add header with measurements
+    header_height = 60 + len(measurements_text) * 20
+    cv2.rectangle(img, (0, 0), (w, header_height), (0, 0, 0), -1)
+    cv2.putText(img, "Belly Measurements (MMPose)", (10, 25),
+               cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+    for i, text in enumerate(measurements_text):
+        cv2.putText(img, text, (15, 50 + i * 20),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 255, 100), 1)
+    
+    out_path = os.path.join(output_dir, f"{prefix}_{os.path.basename(image_path)}")
+    cv2.imwrite(out_path, img)
+    print(f"  Belly measurements viz: {out_path}")
+    return out_path
 
 
 # ─── Stage: ArUco marker detection ─────────────────────────────────

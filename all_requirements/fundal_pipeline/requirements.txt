@@ -84,6 +84,7 @@ python=3.10.20=h741d88c_0
 python-dateutil=2.9.0.post0=pypi_0
 pytz=2026.1.post1=pypi_0
 pyyaml=6.0.3=pypi_0
+potpourri3d=1.4.0=pypi_0
 readline=8.3=hc2a1206_0
 referencing=0.37.0=pypi_0
 reportlab=4.4.10=pypi_0
